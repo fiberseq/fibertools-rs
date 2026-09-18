@@ -71,6 +71,12 @@ pub fn ddda_to_m6a_record(record: &mut Record, opts: &DddaToM6aOptions) {
         );
         MolecularAnnotations::from_record(record)
     });
+    if ma_io::model_is_full_read_frame(&annot, record) {
+        // The Y/R calls below are positions in SEQ; the inherited nuc/msp
+        // live in the full read's frame and cannot share a tag with them.
+        // Restart from SEQ.
+        ma_io::reset_to_seq_frame(&mut annot, record);
+    }
     // Verdict from the calling-time set, before the m6A rebuild.
     ma_io::sync_fiberseq_callable(&mut annot, record, &opts.input.filters);
     annot

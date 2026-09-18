@@ -250,6 +250,11 @@ where
                         && t.name != ma_io::MSP_TYPE
                         && t.name != ma_io::FIRE_TYPE
                 });
+                if ma_io::model_is_full_read_frame(&annot, record) {
+                    // Full-read tags cannot be re-derived without kinetics:
+                    // leave an honest NotCallable record in the SEQ frame.
+                    ma_io::reset_to_seq_frame(&mut annot, record);
+                }
                 // Sync the frame or the marker reads back as Untagged.
                 annot.read_length = record.seq_len() as u32;
                 ma_io::set_fiberseq_callable(
