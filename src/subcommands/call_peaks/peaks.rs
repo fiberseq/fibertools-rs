@@ -714,6 +714,7 @@ pub fn call_peaks(
     let params = opts.peak_params.clone();
     let mut total_peaks_before_merge = 0;
     let mut total_peaks_after_merge = 0;
+    let mut written = 0;
 
     for (chrom, chrom_len) in chrom_names_and_lengths(header)? {
         // Skip chromosomes with no fibers
@@ -736,7 +737,17 @@ pub fn call_peaks(
             fibers,
             &params,
             fdr_table,
-            |peak| Ok(writeln!(writer, "{}", peak)?),
+            |peak| {
+                // FIRE applies this filter to the winning summit after merging.
+                let track = &peak.pileup.all_data;
+                let i = peak.peak_index;
+                let fraction = track.fire_coverage[i] as f64 / track.coverage[i] as f64;
+                if fraction >= opts.min_frac_accessible {
+                    writeln!(writer, "{}", peak)?;
+                    written += 1;
+                }
+                Ok(())
+            },
         )?;
         total_peaks_before_merge += peaks_before;
         total_peaks_after_merge += peaks_after;
@@ -753,7 +764,7 @@ pub fn call_peaks(
 
     log::info!("Total peaks before merging: {}", total_peaks_before_merge);
     log::info!("Total peaks after merging: {}", total_peaks_after_merge);
-    log::info!("Peaks written to {}", opts.out);
+    log::info!("Wrote {} peaks to {}", written, opts.out);
 
     Ok(())
 }
