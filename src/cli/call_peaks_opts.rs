@@ -10,8 +10,8 @@ pub struct CallPeaksOptions {
     #[clap(flatten)]
     pub peak_params: PeakCallingParams,
 
-    /// BED file with shuffled fiber positions (from bedtools shuffle)
-    /// If not provided, will use all positions as real data (no FDR calculation)
+    /// Shuffled BED for FDR estimation (chrom, start, end, read name, original start).
+    /// If omitted, generate random positions within each chromosome.
     #[clap(short, long)]
     pub shuffled: Option<String>,
 
@@ -19,7 +19,7 @@ pub struct CallPeaksOptions {
     #[clap(short, long, default_value = "-")]
     pub out: String,
 
-    /// Minimum fraction of accessible bases in peak
+    /// Minimum FIRE fraction at the summit after merging peaks
     #[clap(long, default_value = "0.0", hide = true)]
     pub min_frac_accessible: f64,
 

@@ -10,7 +10,7 @@ pub use peaks::{
 };
 
 use crate::cli::CallPeaksOptions;
-use crate::subcommands::pileup::{FireTrack, FireTrackOptions};
+use crate::subcommands::pileup::{FireTrack, FireTrackOptions, ShuffledFibers};
 use anyhow::{Context, Result};
 
 pub fn run_call_peaks(opts: &mut CallPeaksOptions) -> Result<()> {
@@ -124,6 +124,7 @@ fn process_chromosome_pileup_both(
     chrom_len: i64,
     bam: &mut rust_htslib::bam::IndexedReader,
     opts: &CallPeaksOptions,
+    shuffled: &Option<ShuffledFibers>,
 ) -> Result<(Vec<PileupRecord>, Vec<PileupRecord>)> {
     log::debug!("Processing chromosome {} (length: {})", chrom, chrom_len);
 
@@ -148,6 +149,10 @@ fn process_chromosome_pileup_both(
     // Note: FireTrack will automatically store fiber info in fibers_seen
     log::debug!("  First pass: building real track and collecting fiber positions");
     for fiber in opts.input.fetch_fibers(bam, chrom, None, None)? {
+        // Match ft pileup --shuffle: compare the same fibers in both tracks.
+        if shuffled.as_ref().is_some_and(|s| !s.has_fiber(&fiber)) {
+            continue;
+        }
         real_track.update_with_fiber(&fiber);
     }
 
@@ -178,13 +183,17 @@ fn process_chromosome_pileup_both(
     );
     log::debug!("  Real: pos_with_cov={}", pos_cov);
 
-    // Generate shuffled positions if not using a file-based shuffle
-    // Pass coverage thresholds to avoid placing shuffled fibers in extreme coverage regions
-    let generated_shuffle = Some(real_track.generate_shuffled_positions(
-        Some(42),
-        Some(min_cov_threshold),
-        Some(max_cov_threshold),
-    ));
+    let generated_shuffle;
+    let positions = if shuffled.is_some() {
+        shuffled
+    } else {
+        generated_shuffle = Some(real_track.generate_shuffled_positions(
+            Some(42),
+            Some(min_cov_threshold),
+            Some(max_cov_threshold),
+        ));
+        &generated_shuffle
+    };
 
     // Create shuffled track with shuffle enabled
     // Note: Must match real_opts to ensure consistent score calculation
@@ -205,7 +214,7 @@ fn process_chromosome_pileup_both(
         0,
         chrom_len as usize,
         shuffled_opts,
-        &generated_shuffle,
+        positions,
     );
 
     // Process the same fibers for shuffled track (second pass - streaming)

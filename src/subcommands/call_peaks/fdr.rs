@@ -343,6 +343,11 @@ pub fn fdr_table(
 ) -> Result<Vec<FdrEntry>> {
     use super::{chrom_names_and_lengths, chromosome_has_fibers, process_chromosome_pileup_both};
 
+    let shuffled = opts
+        .shuffled
+        .as_deref()
+        .map(super::ShuffledFibers::new)
+        .transpose()?;
     let mut fdr_builder = IncrementalFdrBuilder::new();
 
     // Process each chromosome and add to the builder
@@ -355,7 +360,7 @@ pub fn fdr_table(
 
         // Process the fibers to generate pileup records (streaming - no all_fibers Vec!)
         let (real_chrom, shuffled_chrom) =
-            process_chromosome_pileup_both(&chrom_str, chrom_len, bam, opts)?;
+            process_chromosome_pileup_both(&chrom_str, chrom_len, bam, opts, &shuffled)?;
 
         // Add to builder (this aggregates scores and drops the full records)
         fdr_builder.add_chromosome_data(&real_chrom, &shuffled_chrom);
