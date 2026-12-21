@@ -5111,6 +5111,8 @@ dependencies = [
 [[package]]
 name = "pbzarr"
 version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61c4553f99279e4c7a3772cfe9f0b26b1d92d90b9a27725474a2809a6781eae6"
 dependencies = [
  "anyhow",
  "base64",
@@ -5197,9 +5199,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.16"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b3cff922bd51709b605d9ead9aa71031d81447142d828eb4a6eba76fe619f9b"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pin-utils"
