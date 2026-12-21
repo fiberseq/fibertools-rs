@@ -155,7 +155,7 @@ pub enum Commands {
     #[clap(name = "pg-inject")]
     PgInject(PgInjectOptions),
     /// Lift annotations through a pangenome graph from source to target coordinates
-    #[clap(name = "pg-lift")]
+    #[clap(name = "pg-lift", hide = true)]
     PgLift(PgLiftOptions),
     /// Add or strip panSN-spec prefixes from BAM contig names
     #[clap(name = "pg-pansn")]
