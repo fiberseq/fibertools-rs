@@ -196,14 +196,14 @@ fn pileup_callable_fibers_shrinks_and_intersects() {
 fn pileup_pbz_matches_per_base_bed() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("tracks.pbz");
-    let bam = fixture("all.bam");
+    let bam = fixture("NAPA.bam");
     let mut args = vec![
         "pileup",
         bam.to_str().unwrap(),
         "--rgn",
-        "ptg000001l:400-600",
+        "chr19:47514700-47514900",
         "--rgn",
-        "ptg000001l:650-700",
+        "chr19:47514950-47515000",
         "--haps",
         "--m6a",
         "--cpg",
@@ -223,14 +223,17 @@ fn pileup_pbz_matches_per_base_bed() {
         matches!(report.status, pbzarr::ValidationStatus::Valid),
         "{report:?}"
     );
+    // Include the gap between queries and one unqueried base at each end.
+    let start = 47_514_699;
+    let end = 47_515_001;
     let region = ds
         .reference()
         .unwrap()
-        .parse_query("ptg000001l:399-701")
+        .parse_query(&format!("chr19:{start}-{end}"))
         .unwrap();
     let mut rows = bed.lines();
     let names: Vec<_> = rows.next().unwrap().split('\t').skip(3).collect();
-    assert_eq!(names.len(), 19);
+    assert!(!names.iter().any(|name| name.starts_with("msp_coverage")));
     assert_eq!(
         ds.variables().values().filter(|v| v.is_track()).count(),
         names.len()
@@ -239,18 +242,27 @@ fn pileup_pbz_matches_per_base_bed() {
         .iter()
         .map(|name| {
             let score = name.starts_with("score") || *name == "rolling_max";
-            vec![if score { -1.0 } else { 0.0 }; 302]
+            vec![if score { -1.0 } else { 0.0 }; end - start]
         })
         .collect();
     for row in rows {
         let mut fields = row.split('\t');
-        let start = fields.nth(1).unwrap().parse::<usize>().unwrap();
-        assert_eq!(fields.next().unwrap().parse::<usize>().unwrap(), start + 1);
+        let pos = fields.nth(1).unwrap().parse::<usize>().unwrap();
+        assert_eq!(fields.next().unwrap().parse::<usize>().unwrap(), pos + 1);
         for (track, value) in expected.iter_mut().zip(fields) {
-            track[start - 399] = value.parse::<f32>().unwrap();
+            track[pos - start] = value.parse::<f32>().unwrap();
         }
     }
-    assert_eq!(expected[0][1], 1.0);
+    // Pin distinct, nonempty haplotypes independently of the PBZ/BED comparison.
+    let at = |name: &str, pos: usize| {
+        expected[names.iter().position(|&n| n == name).unwrap()][pos - start]
+    };
+    assert_eq!(at("coverage", 47_514_700), 101.0);
+    assert_eq!(at("coverage_H1", 47_514_700), 50.0);
+    assert_eq!(at("coverage_H2", 47_514_700), 14.0);
+    let h1 = at("score_H1", 47_514_950);
+    let h2 = at("score_H2", 47_514_950);
+    assert!(h1 > 0.0 && h2 > h1);
     for (name, values) in names.into_iter().zip(expected) {
         let actual: Vec<f32> = if name.starts_with("score") || name == "rolling_max" {
             ds.read_region::<f32>(name, &region)
@@ -429,6 +441,36 @@ fn pileup_pbz_empty_query_keeps_tracks_and_fill_values() {
     let score = ds.read_region::<f32>("score", &region).unwrap();
     assert_eq!(coverage.as_slice().unwrap(), &[0, 0]);
     assert_eq!(score.as_slice().unwrap(), &[-1.0, -1.0]);
+}
+
+#[cfg(unix)]
+#[test]
+fn pileup_pbz_preserves_output_permissions() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    // A new store should respect the same umask as a normal directory.
+    let ordinary = tmp.path().join("ordinary");
+    fs::create_dir(&ordinary).unwrap();
+    for existing in [Some(0o700), Some(0o750), None] {
+        let path = tmp.path().join(format!("tracks-{existing:?}.pbz"));
+        if let Some(bits) = existing {
+            fs::create_dir(&path).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(bits)).unwrap();
+        }
+        run(&[
+            "pileup",
+            fixture("NAPA.bam").to_str().unwrap(),
+            "--rgn",
+            "chr19:47514700-47514900",
+            "-o",
+            path.to_str().unwrap(),
+        ]);
+        assert_eq!(mode(&path), existing.unwrap_or_else(|| mode(&ordinary)));
+        assert!(path.join("zarr.json").is_file());
+    }
 }
 
 #[test]

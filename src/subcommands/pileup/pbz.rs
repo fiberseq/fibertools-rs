@@ -4,6 +4,8 @@ use anyhow::{ensure, Context, Result};
 use pbzarr::{io::Dtype, Contig, Dataset, Reference, StreamWriter, TrackConfig};
 use rayon::prelude::*;
 use rust_htslib::bam::HeaderView;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::{fs, path::Path, sync::Arc};
 use tempfile::TempDir;
 use zarrs::array::{Array, ArraySubset};
@@ -20,6 +22,26 @@ enum WriteMode {
         reference: Reference,
         arrays: Vec<Array<FilesystemStore>>,
     },
+}
+
+// Keep the store inside a private sibling until all tracks are complete.
+// The inner directory gets the normal umask for a newly created output.
+const STORE: &str = "store";
+
+fn stage_output(out: &Path) -> Result<TempDir> {
+    if out.try_exists()? {
+        ensure!(
+            out.symlink_metadata()?.is_dir() && fs::read_dir(out)?.next().is_none(),
+            "PBZ output must be a new or empty directory: {}",
+            out.display()
+        );
+    }
+    let parent = out.parent().context("Missing output directory")?;
+    fs::create_dir_all(parent)?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(fs::Permissions::from_mode(0o700));
+    Ok(builder.prefix(".ft-pileup-").tempdir_in(parent)?)
 }
 
 // PBZ has one value per position. Unordered and overlapping requests need
@@ -88,28 +110,15 @@ impl PbzWriter {
                 (name.clone(), config)
             })
             .collect();
-        // The random writer needs visible track metadata before its first write.
-        // Build beside the destination so failures cannot expose a partial store.
-        let out = Path::new(&opts.out);
-        if out.try_exists()? {
-            ensure!(
-                out.is_dir() && fs::read_dir(out)?.next().is_none(),
-                "PBZ output must be a new or empty directory: {}",
-                out.display()
-            );
-        }
-        let parent = out.parent().context("Missing output directory")?;
-        fs::create_dir_all(parent)?;
-        let staging = tempfile::Builder::new()
-            .prefix(".ft-pileup-")
-            .tempdir_in(parent)?;
-        let writer = Dataset::create(staging.path(), reference)?.stream(tracks)?;
+        let staging = stage_output(Path::new(&opts.out))?;
+        let path = staging.path().join(STORE);
+        let writer = Dataset::create(&path, reference)?.stream(tracks)?;
         let mode = if ordered {
             WriteMode::Stream(Box::new(writer))
         } else {
             let dataset = writer.finish()?;
             let reference = dataset.reference()?.clone();
-            let store = Arc::new(FilesystemStore::new(staging.path())?);
+            let store = Arc::new(FilesystemStore::new(&path)?);
             let arrays = schema
                 .into_iter()
                 .map(|(name, _)| Array::open(store.clone(), &format!("/{name}")))
@@ -165,8 +174,28 @@ impl PbzWriter {
         if let WriteMode::Stream(writer) = self.mode {
             writer.finish()?;
         }
-        fs::rename(self.staging.path(), out).with_context(|| format!("publishing {out}"))?;
-        let _ = self.staging.keep();
+        let store = self.staging.path().join(STORE);
+        #[cfg(unix)]
+        if Path::new(out).try_exists()? {
+            // Rename replaces the destination inode. Copy its current mode while
+            // the private parent still protects the store, including on failure.
+            let dest = fs::symlink_metadata(out)?;
+            let src = store.metadata()?;
+            ensure!(
+                dest.is_dir() && (dest.uid(), dest.gid()) == (src.uid(), src.gid()),
+                "cannot preserve PBZ output ownership for {out}"
+            );
+            fs::set_permissions(&store, dest.permissions())?;
+        }
+        fs::rename(&store, out).with_context(|| format!("publishing {out}"))?;
         Ok(())
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn staging_is_private_before_any_data_is_written() {
+    let parent = tempfile::tempdir().unwrap();
+    let staging = stage_output(&parent.path().join("tracks.pbz")).unwrap();
+    assert_eq!(staging.path().metadata().unwrap().mode() & 0o777, 0o700);
 }
