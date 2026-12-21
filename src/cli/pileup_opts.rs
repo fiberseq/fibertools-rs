@@ -15,7 +15,10 @@ pub struct PileupOptions {
     /// the name will be added to each output line for that region.
     #[clap(short, long, conflicts_with = "rgn")]
     pub bed: Option<String>,
-    /// Output file
+    /// Write BED to a file or stdout (-). Use a .pbz directory for one track
+    /// per numeric pileup column. PBZ stores every base, with zero counts and
+    /// -1 scores outside queried windows. For overlaps the last window with
+    /// data wins. BED names, --per-base and --keep-zeros only affect BED output.
     #[clap(short, long, default_value = "-")]
     pub out: String,
     /// include m6A calls

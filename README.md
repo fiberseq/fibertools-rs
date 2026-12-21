@@ -47,6 +47,12 @@ Add nucleosomes to a bam that file already contains m6a predictions. Note, this 
 
 Extracts Fiber-seq data from a bam file into plain text. [Docs for extract](https://fiberseq.github.io/fibertools/extracting/extract.html).
 
+### `ft pileup`
+
+Run `ft pileup reads.bam --haps -o tracks.pbz` to create a [PBZ](https://github.com/pbzarr/pbzarr) directory with one track per numeric pileup column. The output covers the BAM reference in header order. Unqueried positions have zero counts and −1 scores. Use `--per-base --keep-zeros` when comparing BED values with PBZ. BED region names are omitted from PBZ.
+
+Whole-genome runs and non-overlapping regions in BAM header order stream directly to PBZ. For overlapping or out-of-order regions, `ft` writes in input order and the last window with data wins.
+
 ### `ft center`
 
 Center Fiber-seq reads (bam) around reference position(s). [Docs for center](https://fiberseq.github.io/fibertools/extracting/center.html).
