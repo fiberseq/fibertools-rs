@@ -94,18 +94,22 @@ static IGNORED_TAGS: Mutex<BTreeMap<&str, usize>> = Mutex::new(BTreeMap::new());
 
 /// Return empty annotations for this read. Warns once per reason.
 fn ignore_tags(record: &bam::Record, why: &'static str) -> MolecularAnnotations {
-    let qname = String::from_utf8_lossy(record.qname());
     let first = {
         let mut ignored = IGNORED_TAGS.lock().unwrap();
         let n = ignored.entry(why).or_insert(0);
         *n += 1;
         *n == 1
     };
-    if first {
-        log::warn!("Ignoring Fiber-seq tags on {qname}: {why}. Total printed at the end.");
+    let level = if first {
+        log::Level::Warn
     } else {
-        log::debug!("Ignoring Fiber-seq tags on {qname}: {why}.");
-    }
+        log::Level::Debug
+    };
+    log::log!(
+        level,
+        "Ignoring Fiber-seq tags on {}: {why}. Total printed at the end.",
+        String::from_utf8_lossy(record.qname())
+    );
     let read_length = match record.seq_len() {
         0 => cigar_query_len(record),
         n => n as u32,
