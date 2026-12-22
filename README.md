@@ -37,8 +37,9 @@ ft --help
 
 Align with soft clipping. If a read is hard-clipped, its Fiber-seq tags no longer match its sequence and `ft` ignores them.
 
-- PacBio: `pbmm2 align` (always soft-clips).
-- ONT: `dorado aligner --mm2-opts "-Y"`, or `minimap2 -Y -y`.
+- `minimap2 -Y -y` (`-Y` soft-clips, `-y` copies the tags)
+- `dorado aligner --mm2-opts "-Y"`
+- `pbmm2 align` (always soft-clips)
 
 # Highlighted subcommands for `fibertools-rs`
 
