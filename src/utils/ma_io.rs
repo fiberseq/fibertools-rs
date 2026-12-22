@@ -29,7 +29,8 @@
 use anyhow::{bail, Result};
 use molecular_annotation::{ma_family_tags, Encoding, MolecularAnnotations, QualitySpec, Strand};
 use rust_htslib::bam::{self, record::Aux};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 /// Annotation type names used by fibertools-rs.
 pub const NUC_TYPE: &str = "nuc";
@@ -55,7 +56,7 @@ type MspInput<'a> = (&'a [u32], &'a [u32], Option<&'a [u8]>);
 /// without panicking.
 pub fn read_record(record: &bam::Record) -> Result<MolecularAnnotations> {
     if let Some(why) = tag_mismatch(record) {
-        return Ok(ignore_tags(record, &why));
+        return Ok(ignore_tags(record, why));
     }
     let mut annot = MolecularAnnotations::from_record(record);
     // If MA tag is absent, also ingest legacy nuc/msp tags. The library
@@ -83,18 +84,24 @@ pub fn read_record(record: &bam::Record) -> Result<MolecularAnnotations> {
         }
     }
     if let Some(why) = annotation_mismatch(&annot, record) {
-        return Ok(ignore_tags(record, &why));
+        return Ok(ignore_tags(record, why));
     }
     Ok(annot)
 }
 
-/// Number of reads whose Fiber-seq tags were ignored.
-static IGNORED_TAGS: AtomicUsize = AtomicUsize::new(0);
+/// Number of reads whose Fiber-seq tags were ignored, by reason.
+static IGNORED_TAGS: Mutex<BTreeMap<&str, usize>> = Mutex::new(BTreeMap::new());
 
-/// Log why this read's tags are ignored and return empty annotations for it.
-fn ignore_tags(record: &bam::Record, why: &str) -> MolecularAnnotations {
+/// Return empty annotations for this read. Warns once per reason.
+fn ignore_tags(record: &bam::Record, why: &'static str) -> MolecularAnnotations {
     let qname = String::from_utf8_lossy(record.qname());
-    if IGNORED_TAGS.fetch_add(1, Ordering::Relaxed) == 0 {
+    let first = {
+        let mut ignored = IGNORED_TAGS.lock().unwrap();
+        let n = ignored.entry(why).or_insert(0);
+        *n += 1;
+        *n == 1
+    };
+    if first {
         log::warn!("Ignoring Fiber-seq tags on {qname}: {why}. Total printed at the end.");
     } else {
         log::debug!("Ignoring Fiber-seq tags on {qname}: {why}.");
@@ -111,13 +118,15 @@ fn ignore_tags(record: &bam::Record, why: &str) -> MolecularAnnotations {
     annot
 }
 
-/// Log how many reads had their tags ignored.
+/// Log how many reads had their tags ignored, by reason.
 pub fn report_ignored_tags() {
-    let n = IGNORED_TAGS.load(Ordering::Relaxed);
-    if n > 0 {
+    let ignored = IGNORED_TAGS.lock().unwrap();
+    for (why, n) in ignored.iter() {
+        log::warn!("Ignored Fiber-seq tags on {n} read(s) in total: {why}.");
+    }
+    if !ignored.is_empty() {
         log::warn!(
-            "Ignored Fiber-seq tags on {n} read(s) because they did not match the sequence, \
-             usually due to hard clipping. To keep them, realign with soft clipping \
+            "If these reads are hard-clipped, realign with soft clipping to keep their tags \
              (-Y in minimap2 or dorado aligner)."
         );
     }
@@ -143,8 +152,10 @@ fn cigar_query_len(record: &bam::Record) -> u32 {
         .sum()
 }
 
+const MA_LENGTH_MISMATCH: &str = "the read length in the MA tag does not match the sequence";
+
 /// Check that the tags match the read's sequence. Returns the reason if not.
-pub(crate) fn tag_mismatch(record: &bam::Record) -> Option<String> {
+pub(crate) fn tag_mismatch(record: &bam::Record) -> Option<&'static str> {
     let seq_len = record.seq_len();
     // cigar() panics in debug builds if the record has no CIGAR.
     let hard_clipped = record.cigar_len() > 0 && {
@@ -154,37 +165,29 @@ pub(crate) fn tag_mismatch(record: &bam::Record) -> Option<String> {
     if let Some((ma, _, _)) = ma_family_tags(record) {
         if let Some(read_length) = ma.split(';').next().and_then(|s| s.parse::<usize>().ok()) {
             if seq_len > 0 && read_length != seq_len {
-                return Some(format!(
-                    "the MA tag is for a {read_length} bp read but the sequence is {seq_len} bp"
-                ));
+                return Some(MA_LENGTH_MISMATCH);
             }
             // MA matches, so trust MM/ML too.
             return None;
         }
     } else if has_legacy_nuc_msp(record) || has_legacy_fibertig(record) {
         if hard_clipped {
-            return Some(
-                "the read is hard-clipped but its nucleosome/MSP tags are not".to_string(),
-            );
+            return Some("the read is hard-clipped but its nucleosome/MSP tags are not");
         }
         if seq_len == 0 {
-            return Some("it has nucleosome/MSP tags but no sequence".to_string());
+            return Some("it has nucleosome/MSP tags but no sequence");
         }
     }
     if matches!(record.aux(b"MM"), Ok(Aux::String(_))) {
         if seq_len == 0 {
-            return Some("it has MM/ML tags but no sequence".to_string());
+            return Some("it has MM/ML tags but no sequence");
         }
         match record.aux(b"MN").ok().and_then(aux_as_usize) {
             Some(mn) if mn != seq_len => {
-                return Some(format!(
-                    "the MN tag is for a {mn} bp read but the sequence is {seq_len} bp"
-                ));
+                return Some("the MN tag does not match the sequence length");
             }
             None if hard_clipped => {
-                return Some(
-                    "the read is hard-clipped and has no MN tag to check MM/ML against".to_string(),
-                );
+                return Some("the read is hard-clipped and has no MN tag to check MM/ML against");
             }
             _ => {}
         }
@@ -205,31 +208,20 @@ fn aux_as_usize(aux: Aux) -> Option<usize> {
 }
 
 /// Check that the parsed annotations fit in the read's sequence.
-fn annotation_mismatch(annot: &MolecularAnnotations, record: &bam::Record) -> Option<String> {
+fn annotation_mismatch(annot: &MolecularAnnotations, record: &bam::Record) -> Option<&'static str> {
     let seq_len = record.seq_len();
     if seq_len == 0 {
         return None;
     }
     if read_length_is_stale(annot.read_length, seq_len) {
-        return Some(format!(
-            "the MA tag is for a {} bp read but the sequence is {seq_len} bp",
-            annot.read_length
-        ));
+        return Some(MA_LENGTH_MISMATCH);
     }
     annot
         .annotation_types
         .iter()
-        .find(|t| {
-            t.annotations
-                .iter()
-                .any(|a| a.start as usize + a.length as usize > seq_len)
-        })
-        .map(|t| {
-            format!(
-                "a {} annotation ends past the {seq_len} bp sequence",
-                t.name
-            )
-        })
+        .flat_map(|t| &t.annotations)
+        .any(|a| a.start as usize + a.length as usize > seq_len)
+        .then_some("an annotation ends past the end of the sequence")
 }
 
 /// Make the fiberseq_callable annotation agree with the CLI minimums.
