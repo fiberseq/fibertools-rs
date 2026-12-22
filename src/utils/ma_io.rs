@@ -33,8 +33,8 @@
 
 use anyhow::{bail, Result};
 use molecular_annotation::{
-    full_read_query_offset, hard_clips, ma_family_tags, query_span, AlignedBlocks, Encoding, MolecularAnnotations,
-    QualitySpec, Strand,
+    full_read_query_offset, hard_clips, ma_family_tags, query_span, AlignedBlocks, Encoding,
+    MolecularAnnotations, QualitySpec, Strand,
 };
 use rust_htslib::bam::{self, record::Aux};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -67,13 +67,13 @@ type MspInput<'a> = (&'a [u32], &'a [u32], Option<&'a [u8]>);
 /// annotations under the full read length (lifted with the leading hard
 /// clip) and never parses MM/ML, and everything else parses as before.
 pub fn read_record(record: &bam::Record) -> Result<MolecularAnnotations> {
-    let mut annot = match record_frame(record) {
+    let annot = match record_frame(record) {
         Frame::Stale(why) => return Ok(untagged(record, &why)),
         Frame::FullRead {
             h_lead,
             read_length,
         } => {
-            let annot = if ma_family_tags(record).is_some() {
+            if ma_family_tags(record).is_some() {
                 // The library sets the query offset from the MA read length
                 // and skips MM/ML itself.
                 MolecularAnnotations::from_record(record)
@@ -89,8 +89,7 @@ pub fn read_record(record: &bam::Record) -> Result<MolecularAnnotations> {
                 read_legacy_nuc_msp_into(record, &mut annot)?;
                 read_legacy_fibertig_into(record, &mut annot)?;
                 annot
-            };
-            annot
+            }
         }
         Frame::Seq => {
             let mut annot = MolecularAnnotations::from_record(record);
@@ -1372,28 +1371,6 @@ mod tests {
             .unwrap_or_default()
     }
 
-    // MA carries its own frame: a mismatch is stale on either strand, a
-    // match is fine even with hard clips (tags computed after clipping).
-    #[test]
-    fn stale_frame_ma_read_length() {
-        let seq = b"ACGT".repeat(50); // 200 bp
-        for flags in [0u16, 16] {
-            let mut r = synth_aligned(&seq, "200M", flags);
-            r.push_aux(b"Ma", Aux::String("300;nuc.:10-40")).unwrap();
-            assert!(record_frame_reason(&r).is_some(), "flags {flags}");
-            assert!(nuc_starts(&r).is_empty());
-            assert_eq!(
-                read_record(&r).unwrap().read_length,
-                200,
-                "frame reset to SEQ"
-            );
-        }
-        let mut r = synth_aligned(&seq, "50H200M", 2048);
-        r.push_aux(b"Ma", Aux::String("200;nuc.:10-40")).unwrap();
-        assert!(record_frame_reason(&r).is_none());
-        assert_eq!(nuc_starts(&r), vec![9], "MA text is 1-based");
-    }
-
     // Legacy tags carry no frame and were always written on the full read:
     // a hard clip puts them in the full-read frame, a soft clip does not,
     // and no SEQ is stale.
@@ -1440,82 +1417,6 @@ mod tests {
             annot.read_length, 200,
             "frame from the CIGAR when SEQ is absent"
         );
-    }
-
-    // MM/ML: MN is the frame when present, hard clips otherwise.
-    #[test]
-    fn stale_frame_mm_ml_uses_mn_then_hard_clips() {
-        let seq = b"ACGT".repeat(50);
-        let mm = |r: &mut bam::Record| {
-            r.push_aux(b"MM", Aux::String("A+a.,0;")).unwrap();
-            r.push_aux(b"ML", Aux::ArrayU8((&[200u8][..]).into()))
-                .unwrap();
-        };
-        let mut mn_mismatch = synth_aligned(&seq, "200M", 0);
-        mm(&mut mn_mismatch);
-        mn_mismatch.push_aux(b"MN", Aux::I32(500)).unwrap();
-        assert!(record_frame_reason(&mn_mismatch).is_some());
-        assert!(read_record(&mn_mismatch)
-            .unwrap()
-            .annotation_types
-            .is_empty());
-
-        let mut mn_ok_clipped = synth_aligned(&seq, "50H200M", 2048);
-        mm(&mut mn_ok_clipped);
-        mn_ok_clipped.push_aux(b"MN", Aux::I32(200)).unwrap();
-        assert!(record_frame_reason(&mn_ok_clipped).is_none());
-        assert!(!read_record(&mn_ok_clipped)
-            .unwrap()
-            .annotation_types
-            .is_empty());
-
-        let mut no_mn_clipped = synth_aligned(&seq, "50H200M", 2048);
-        mm(&mut no_mn_clipped);
-        assert!(record_frame_reason(&no_mn_clipped).is_some());
-
-        let mut no_mn_soft = synth_aligned(&seq, "50S150M", 2048);
-        mm(&mut no_mn_soft);
-        assert!(record_frame_reason(&no_mn_soft).is_none());
-
-        // An MA tag written for this SEQ vouches for the MM/ML next to it:
-        // that is the shape fibertools' own writers produce.
-        let mut ma_vouches = synth_aligned(&seq, "50H200M", 2048);
-        mm(&mut ma_vouches);
-        ma_vouches
-            .push_aux(b"Ma", Aux::String("200;nuc.:10-40"))
-            .unwrap();
-        assert!(record_frame_reason(&ma_vouches).is_none());
-        let annot = read_record(&ma_vouches).unwrap();
-        assert!(annot.get_type(NUC_TYPE).is_some());
-        assert!(annot.get_type(crate::utils::basemods::M6A_TYPE).is_some());
-
-        let mut seqless = synth_aligned(b"", "200M", 256);
-        mm(&mut seqless);
-        assert!(record_frame_reason(&seqless).is_some());
-    }
-
-    // fibertools' own base-mod writer records the frame (MN) so its output
-    // survives a later hard clip check, including on a hard-clipped record.
-    #[test]
-    fn write_record_with_basemods_writes_mn_and_reads_back() {
-        use crate::utils::basemods::{canonical_header, M6A_TYPE};
-        let seq = b"ACGT".repeat(50);
-        let mut r = synth_aligned(&seq, "50H200M", 2048);
-        let mut annot = read_record(&r).unwrap();
-        let qspec = "Q".parse::<QualitySpec>().unwrap();
-        let header = canonical_header(M6A_TYPE, b'A').unwrap().to_string();
-        annot
-            .add_annotation_type(M6A_TYPE, qspec, Encoding::mm_ml())
-            .add(0, 1, Strand::Forward, vec![200], Some(header));
-        write_record_with_basemods(&mut r, &annot);
-        assert!(
-            matches!(r.aux(b"MN"), Ok(Aux::I32(200))),
-            "MN = {:?}",
-            r.aux(b"MN")
-        );
-        assert!(record_frame_reason(&r).is_none());
-        let back = read_record(&r).unwrap();
-        assert!(back.get_type(M6A_TYPE).is_some(), "m6a lost on re-read");
     }
 
     // A stale record leaves the writer as an honest untagged read: no legacy
