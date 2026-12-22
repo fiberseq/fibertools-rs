@@ -29,6 +29,9 @@
 use anyhow::{bail, Result};
 use molecular_annotation::{ma_family_tags, Encoding, MolecularAnnotations, QualitySpec, Strand};
 use rust_htslib::bam::{self, record::Aux};
+use std::collections::{BTreeMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Mutex;
 
 /// Annotation type names used by fibertools-rs.
 pub const NUC_TYPE: &str = "nuc";
@@ -53,6 +56,9 @@ type MspInput<'a> = (&'a [u32], &'a [u32], Option<&'a [u8]>);
 /// Tolerant of malformed MM/ML — the library handles those internally
 /// without panicking.
 pub fn read_record(record: &bam::Record) -> Result<MolecularAnnotations> {
+    if let Some(why) = tag_mismatch(record) {
+        return Ok(ignore_tags(record, why));
+    }
     let mut annot = MolecularAnnotations::from_record(record);
     // If MA tag is absent, also ingest legacy nuc/msp tags. The library
     // already populates basemod types (m6a/cpg) from MM/ML, so we merge
@@ -78,7 +84,153 @@ pub fn read_record(record: &bam::Record) -> Result<MolecularAnnotations> {
             merge_missing_types(&mut annot, read_legacy_fibertig(record)?);
         }
     }
+    // m6A and CpG are checked in tag_mismatch, so keep them.
+    if has_call_past_end(&annot, record) {
+        log_ignored(
+            record,
+            "a nucleosome/MSP/FIRE call ends past the end of the sequence (m6A is kept)",
+        );
+        annot.annotation_types.retain(|t| t.is_mm_ml());
+    }
     Ok(annot)
+}
+
+/// Hashes of the alignments whose Fiber-seq tags were ignored, by reason.
+/// Some commands read the BAM more than once, so a plain counter would overcount.
+static IGNORED_TAGS: Mutex<BTreeMap<&str, HashSet<u64>>> = Mutex::new(BTreeMap::new());
+
+/// Count a read with ignored tags. Warns once per reason.
+fn log_ignored(record: &bam::Record, why: &'static str) {
+    let mut hasher = DefaultHasher::new();
+    (record.qname(), record.flags(), record.tid(), record.pos()).hash(&mut hasher);
+    let first = {
+        let mut ignored = IGNORED_TAGS.lock().unwrap();
+        let reads = ignored.entry(why).or_default();
+        reads.insert(hasher.finish()) && reads.len() == 1
+    };
+    let level = if first {
+        log::Level::Warn
+    } else {
+        log::Level::Debug
+    };
+    log::log!(
+        level,
+        "Ignoring Fiber-seq tags on {}: {why}. Total printed at the end.",
+        String::from_utf8_lossy(record.qname())
+    );
+}
+
+/// Return empty annotations for this read.
+fn ignore_tags(record: &bam::Record, why: &'static str) -> MolecularAnnotations {
+    log_ignored(record, why);
+    let mut annot = MolecularAnnotations::new(query_len(record));
+    annot.set_aligned_blocks_raw(
+        molecular_annotation::AlignedBlocks::from_record(record),
+        record.is_reverse(),
+    );
+    annot
+}
+
+/// Log how many reads had their tags ignored, by reason.
+pub fn report_ignored_tags() {
+    let ignored = IGNORED_TAGS.lock().unwrap();
+    for (why, reads) in ignored.iter() {
+        let n = reads.len();
+        log::warn!("Ignored Fiber-seq tags on {n} read(s) in total: {why}.");
+    }
+    if !ignored.is_empty() {
+        log::warn!(
+            "If these reads are hard-clipped, realign with soft clipping to keep their tags \
+             (-Y in minimap2 or dorado aligner)."
+        );
+    }
+}
+
+/// Sequence length, or the length from the CIGAR if there is no sequence.
+/// Hard clips are not counted.
+fn query_len(record: &bam::Record) -> u32 {
+    use rust_htslib::bam::record::Cigar;
+    if record.seq_len() > 0 || record.cigar_len() == 0 {
+        return record.seq_len() as u32;
+    }
+    record
+        .cigar()
+        .iter()
+        .map(|c| match c {
+            Cigar::Match(l)
+            | Cigar::Ins(l)
+            | Cigar::SoftClip(l)
+            | Cigar::Equal(l)
+            | Cigar::Diff(l) => *l,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Check that the tags match the read's sequence. Returns the reason if not.
+pub(crate) fn tag_mismatch(record: &bam::Record) -> Option<&'static str> {
+    let seq_len = record.seq_len();
+    // cigar() panics in debug builds if the record has no CIGAR.
+    let hard_clipped = record.cigar_len() > 0 && {
+        let cigar = record.cigar();
+        cigar.leading_hardclips() > 0 || cigar.trailing_hardclips() > 0
+    };
+    if let Some((ma, _, _)) = ma_family_tags(record) {
+        if let Some(read_length) = ma.split(';').next().and_then(|s| s.parse::<u32>().ok()) {
+            let query_len = query_len(record);
+            if query_len > 0 && read_length != query_len {
+                return Some("the read length in the MA tag does not match the sequence");
+            }
+            // MA matches, so trust MM/ML too.
+            return None;
+        }
+    } else if has_legacy_nuc_msp(record) || has_legacy_fibertig(record) {
+        if hard_clipped {
+            return Some("the read is hard-clipped but its nucleosome/MSP tags are not");
+        }
+        if seq_len == 0 {
+            return Some("it has nucleosome/MSP tags but no sequence");
+        }
+    }
+    if matches!(record.aux(b"MM"), Ok(Aux::String(_))) {
+        if seq_len == 0 {
+            return Some("it has MM/ML tags but no sequence");
+        }
+        match record.aux(b"MN").ok().and_then(aux_as_usize) {
+            Some(mn) if mn != seq_len => {
+                return Some("the MN tag does not match the sequence length");
+            }
+            None if hard_clipped => {
+                return Some("the read is hard-clipped and has no MN tag to check MM/ML against");
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn aux_as_usize(aux: Aux) -> Option<usize> {
+    match aux {
+        Aux::I8(v) => usize::try_from(v).ok(),
+        Aux::U8(v) => Some(v as usize),
+        Aux::I16(v) => usize::try_from(v).ok(),
+        Aux::U16(v) => Some(v as usize),
+        Aux::I32(v) => usize::try_from(v).ok(),
+        Aux::U32(v) => Some(v as usize),
+        _ => None,
+    }
+}
+
+/// True if a nucleosome, MSP or FIRE call ends past the read's sequence.
+fn has_call_past_end(annot: &MolecularAnnotations, record: &bam::Record) -> bool {
+    let seq_len = record.seq_len();
+    seq_len > 0
+        && annot
+            .annotation_types
+            .iter()
+            .filter(|t| !t.is_mm_ml())
+            .flat_map(|t| &t.annotations)
+            .any(|a| a.start as usize + a.length as usize > seq_len)
 }
 
 /// Make the fiberseq_callable annotation agree with the CLI minimums.
@@ -238,8 +390,22 @@ fn merge_missing_types(dst: &mut MolecularAnnotations, src: MolecularAnnotations
 /// Producers that create or modify base mods must instead call
 /// [`write_record_with_basemods`], which canonically re-emits MM/ML.
 pub fn write_record(record: &mut bam::Record, annot: &MolecularAnnotations) {
-    strip_consumed_legacy_tags(record);
+    if tag_mismatch(record).is_some() {
+        strip_all_fiber_tags(record);
+    } else {
+        strip_consumed_legacy_tags(record);
+    }
     annot.to_record(record);
+}
+
+/// Remove all Fiber-seq and base mod tags.
+fn strip_all_fiber_tags(record: &mut bam::Record) {
+    for tag in [
+        b"ns", b"nl", b"as", b"al", b"aq", b"fs", b"fl", b"fa", b"MM", b"ML", b"MN", b"Ma", b"Aq",
+        b"An", b"MA", b"AQ", b"AN",
+    ] {
+        record.remove_aux(tag).ok();
+    }
 }
 
 /// Provenance rule shared by every MA write: strip exactly the legacy tags
@@ -328,6 +494,12 @@ fn has_legacy_fibertig(record: &bam::Record) -> bool {
 pub fn write_record_with_basemods(record: &mut bam::Record, annot: &MolecularAnnotations) {
     write_record(record, annot);
     annot.write_mm_ml(record);
+    // MN is the sequence length MM/ML were written for.
+    record.remove_aux(b"MN").ok();
+    let seq_len = record.seq_len();
+    if seq_len > 0 && matches!(record.aux(b"MM"), Ok(Aux::String(_))) {
+        record.push_aux(b"MN", Aux::I32(seq_len as i32)).ok();
+    }
 }
 
 /// Read annotations from a BAM record.
@@ -941,7 +1113,8 @@ mod tests {
 
     #[test]
     fn rewrite_replaces_ma_tag_instead_of_appending() {
-        let mut record = synth_record(b"ATCGATCGAT");
+        // 300 bp so the MSPs below fit.
+        let mut record = synth_record(&b"ATCGATCGAT".repeat(30));
         let qspec_q = "Q".parse::<QualitySpec>().unwrap();
 
         // First write: one msp at 100..150.

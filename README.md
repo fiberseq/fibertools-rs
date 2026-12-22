@@ -33,6 +33,14 @@ ft --help
 
 [Help page for fibertools](https://fiberseq.github.io/fibertools/help.html#ft)
 
+## Input BAM requirements
+
+Align with soft clipping. If a read is hard-clipped, its Fiber-seq tags no longer match its sequence and `ft` ignores them.
+
+- `minimap2 -Y -y` (`-Y` soft-clips, `-y` copies the tags)
+- `dorado aligner --mm2-opts "-Y"`
+- `pbmm2 align` (always soft-clips)
+
 # Highlighted subcommands for `fibertools-rs`
 
 ### `ft predict-m6a`

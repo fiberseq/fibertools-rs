@@ -27,6 +27,57 @@ fn fire_on_legacy_input_strips_consumed_legacy_tags() {
     }
 }
 
+// ft fire removes the tags from hard-clipped reads and scores the others (#136).
+fn assert_fire_removes_mismatched_tags(bam: &str, n_scored: usize, n_cleaned: usize) {
+    let scored = NamedTempFile::with_suffix(".bam").unwrap();
+    run(&[
+        "fire",
+        "--ont",
+        fixture(bam).to_str().unwrap(),
+        scored.path().to_str().unwrap(),
+    ]);
+    let mut reader = bam::Reader::from_path(scored.path()).unwrap();
+    let (mut seen_scored, mut seen_cleaned) = (0, 0);
+    for rec in reader.records() {
+        let rec = rec.unwrap();
+        let ma = match rec.aux(b"Ma") {
+            Ok(bam::record::Aux::String(s)) => s.to_string(),
+            _ => panic!("{bam}: record without Ma tag"),
+        };
+        if rec.is_supplementary() {
+            assert!(
+                !ma.trim_end_matches(';').contains(';'),
+                "{bam}: annotations not removed: {ma}"
+            );
+            for tag in [b"as", b"ns", b"MM", b"ML", b"MN"] {
+                assert!(
+                    rec.aux(tag).is_err(),
+                    "{bam}: {} not removed",
+                    String::from_utf8_lossy(tag)
+                );
+            }
+            seen_cleaned += 1;
+        } else {
+            assert!(
+                ma.contains("msp"),
+                "{bam}: scorable record missing msp in {ma}"
+            );
+            seen_scored += 1;
+        }
+    }
+    assert_eq!((seen_scored, seen_cleaned), (n_scored, n_cleaned), "{bam}");
+}
+
+#[test]
+fn fire_cleans_hard_clipped_legacy_records() {
+    assert_fire_removes_mismatched_tags("ont_hardclip_supplementary.bam", 2, 2);
+}
+
+#[test]
+fn fire_cleans_hard_clipped_mm_ml_records() {
+    assert_fire_removes_mismatched_tags("ont_hardclip_mmml.bam", 1, 1);
+}
+
 fn extract_fdrs(out: &str) -> Vec<f64> {
     out.lines()
         .map(|l| l.split('\t').nth(9).unwrap().parse().unwrap())
