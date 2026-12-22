@@ -52,13 +52,16 @@ git_tag_name = "molecular-annotation-v{{ version }}"
 # Link each entry to its pull request, or to its commit when no PR is
 # known. release-plz fills commit.remote from the GitHub API in CI, so
 # rebase-merged commits resolve to their PR too. Same config as rustybam.
+# The blank line at the start of body keeps each new heading on its own line.
+# Squash-merge titles already link their PR, so those get no second link.
 body = """
+
 ## [{{ version | trim_start_matches(pat="v") }}]{%- if release_link %}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
 {% for group, commits in commits | group_by(attribute="group") %}
 ### {{ group | upper_first }}
 {% for commit in commits %}
 - {% if commit.breaking %}[**breaking**] {% endif %}{{ commit.message | split(pat="\n") | first | trim }}\
-{%- if commit.remote.pr_number %} ([#{{ commit.remote.pr_number }}]({{ remote.link }}/pull/{{ commit.remote.pr_number }})){% else %} ([{{ commit.id | truncate(length=7, end="") }}]({{ remote.link }}/commit/{{ commit.id }})){% endif %}
+{%- if commit.message is containing("/pull/") %}{% elif commit.remote.pr_number %} ([#{{ commit.remote.pr_number }}]({{ remote.link }}/pull/{{ commit.remote.pr_number }})){% else %} ([{{ commit.id | truncate(length=7, end="") }}]({{ remote.link }}/commit/{{ commit.id }})){% endif %}
 {%- endfor %}
 {% endfor %}
 """
