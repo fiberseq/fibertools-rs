@@ -1,5 +1,6 @@
 //! Tags that do not match a read's sequence are ignored and removed (#136).
 
+use fibertools_rs::utils::basemods::{canonical_header, M6A_TYPE};
 use fibertools_rs::utils::ma_io::{
     read_record, write_record, write_record_with_basemods, NUC_TYPE,
 };
@@ -132,9 +133,7 @@ fn mm_ml_checked_against_mn() {
     assert!(!is_untagged(&ma_matches));
     let annot = read_record(&ma_matches).unwrap();
     assert!(annot.get_type(NUC_TYPE).is_some());
-    assert!(annot
-        .get_type(fibertools_rs::utils::basemods::M6A_TYPE)
-        .is_some());
+    assert!(annot.get_type(M6A_TYPE).is_some());
 
     let mut seqless = synth_aligned(b"", "200M", 256);
     mm(&mut seqless);
@@ -143,7 +142,6 @@ fn mm_ml_checked_against_mn() {
 
 #[test]
 fn write_record_with_basemods_writes_mn_and_reads_back() {
-    use fibertools_rs::utils::basemods::{canonical_header, M6A_TYPE};
     let seq = b"ACGT".repeat(50);
     let mut r = synth_aligned(&seq, "50H200M", 2048);
     let mut annot = read_record(&r).unwrap();
@@ -193,4 +191,26 @@ fn record_without_cigar_reads() {
     let mut r = bam::Record::new();
     r.set(b"no_cigar", None, b"ACGT", &[60; 4]);
     assert!(is_untagged(&r));
+}
+
+// Bad nucleosome calls are dropped, m6A is kept, and writing does not change that.
+#[test]
+fn call_past_end_keeps_m6a() {
+    let seq = b"ACGT".repeat(50);
+    for ma in [None, Some("200;nuc.:181-30")] {
+        let mut r = synth_aligned(&seq, "200M", 0);
+        match ma {
+            Some(ma) => r.push_aux(b"Ma", Aux::String(ma)).unwrap(),
+            None => legacy(&mut r, &[180], &[30]),
+        }
+        r.push_aux(b"MM", Aux::String("A+a.,0;")).unwrap();
+        r.push_aux(b"ML", Aux::ArrayU8((&[200u8][..]).into()))
+            .unwrap();
+        for _ in 0..2 {
+            let annot = read_record(&r).unwrap();
+            assert!(annot.get_type(NUC_TYPE).is_none());
+            assert!(annot.get_type(M6A_TYPE).is_some());
+            write_record(&mut r, &annot);
+        }
+    }
 }
