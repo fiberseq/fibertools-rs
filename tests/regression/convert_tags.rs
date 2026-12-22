@@ -173,11 +173,8 @@ fn convert_tags_migrates_uppercase_to_canonical() {
     }
 }
 
-// Hard-clipped supplementary reads keep the full-length read's tags, which do
-// not match SEQ (#136). read_record drops those annotations and write_record
-// strips every stale tag, so convert-tags writes an honest untagged record: an
-// MA tag with no sections and no legacy arrays or MM/ML/MN. Primaries convert
-// normally and keep their MM/ML.
+// Hard-clipped supplementaries carry the full read's tags (#136): they come out
+// untagged, primaries convert normally.
 fn assert_stale_records_cleaned(bam: &str, n_supp: usize) {
     let out = NamedTempFile::with_suffix(".bam").unwrap();
     convert(&fixture(bam), out.path());

@@ -102,11 +102,7 @@ fn extract_reads_ma_spelled_fixture() {
     insta::assert_snapshot!(select_bed12_cols(&out, BED12_COLS));
 }
 
-// The reader drops annotations that do not fit SEQ (hard-clipped supplementary
-// reads keep the full-length read's tags, #136). Before this, extract printed
-// misplaced coordinates for the forward read and u32-wrapped ones for the
-// reverse read. Supplementaries must report `.` for nuc, msp and m6a; the
-// primaries must not.
+// Hard-clipped supplementaries (#136) report `.` for nuc, msp and m6a; primaries do not.
 fn assert_supplementaries_untagged(bam: &str, n_primary: usize, n_supp: usize) {
     let out = run(&["extract", "--all", "-", fixture(bam).to_str().unwrap()]);
     let mut lines = out.lines();
@@ -134,16 +130,13 @@ fn assert_supplementaries_untagged(bam: &str, n_primary: usize, n_supp: usize) {
     assert_eq!((seen_primary, seen_supp), (n_primary, n_supp), "{bam}");
 }
 
-// Legacy ns/nl/as/al tags, no MM/ML (dorado aligner strips them): caught by
-// the hard-clip rule for legacy tags.
+// Legacy tags only: caught by the hard clip.
 #[test]
 fn extract_drops_legacy_annotations_on_hard_clipped_reads() {
     assert_supplementaries_untagged("ont_hardclip_supplementary.bam", 2, 2);
 }
 
-// MM/ML/MN copied verbatim onto a 2376H hard-clipped supplementary (the
-// plain minimap2 shape): caught by MN != SEQ length. Until 0.14 this record
-// was deleted from every output with a per-record warning instead.
+// MM/ML/MN copied from the full read: caught by MN != SEQ length.
 #[test]
 fn extract_drops_mm_ml_on_hard_clipped_reads() {
     assert_supplementaries_untagged("ont_hardclip_mmml.bam", 1, 1);

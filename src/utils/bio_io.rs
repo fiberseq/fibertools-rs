@@ -314,9 +314,6 @@ where
             for r in self.bam.by_ref().take(self.chunk_size) {
                 pulled += 1;
                 let r = r.unwrap();
-                // Hard-clipped records with stale tags are not skipped here:
-                // ma_io::read_record clears their annotations and the
-                // writers strip the tags, so every command sees one policy.
                 // filter by bit flag
                 if r.flags() & self.bit_flag_filter != 0 {
                     continue;

@@ -27,13 +27,8 @@ fn fire_on_legacy_input_strips_consumed_legacy_tags() {
     }
 }
 
-// Hard-clipped supplementary alignments keep the full-length read's tags
-// (#136). The reader drops those annotations, so `ft fire` has nothing to
-// score; it writes the record as an untagged read (MA tag with no sections,
-// stale legacy arrays and MM/ML stripped) instead of panicking or passing the
-// stale tags on. The fixtures hold scorable primary reads plus hard-clipped
-// supplementaries from TEnCATS ONT data: one with legacy tags only, one with
-// MM/ML/MN copied verbatim.
+// Hard-clipped supplementaries (#136) are written unscored with their stale tags
+// stripped; primaries are still scored.
 fn assert_fire_cleans_stale_records(bam: &str, n_scored: usize, n_cleaned: usize) {
     let scored = NamedTempFile::with_suffix(".bam").unwrap();
     run(&[
