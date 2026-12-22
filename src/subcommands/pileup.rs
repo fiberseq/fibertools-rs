@@ -1,16 +1,16 @@
-/// This module is used to extract the fire calls as well as nucs and msps from a bam file
-/// for every position in the bam file and output the results to a bed file.
-/// all calculations are done in total as well as for haplotype 1 and haplotype 2.
 use crate::cli::PileupOptions;
 use crate::fiber::FiberseqData;
 use crate::utils::bamannotations;
 use crate::utils::bio_io;
 use crate::*;
 use anyhow::{anyhow, Ok};
-use ordered_float::NotNan;
 use rust_htslib::bam::ext::BamRecordExtensions;
 use rust_htslib::bam::{FetchDefinition, IndexedReader};
 use std::collections::HashMap;
+/// This module is used to extract the fire calls as well as nucs and msps from a bam file
+/// for every position in the bam file and output the results to a bed file.
+/// all calculations are done in total as well as for haplotype 1 and haplotype 2.
+use std::collections::VecDeque;
 use std::io::BufRead;
 
 const MIN_FIRE_COVERAGE: i32 = 4;
@@ -479,17 +479,27 @@ impl<'a> FireTrack<'a> {
         let mut rolling_max = vec![-1.0; self.track_len];
         let window_size = self.fire_track_opts.rolling_max.unwrap();
         let look_back = window_size / 2;
-        for (i, cur_roll_max) in rolling_max.iter_mut().enumerate().take(self.track_len) {
-            let start = i.saturating_sub(look_back);
-            let mut end = i + look_back;
-            if end > self.track_len {
-                end = self.track_len;
+        // Positions in the window whose score is not beaten by a later one, best first.
+        let mut best: VecDeque<usize> = VecDeque::new();
+        let mut next = 0;
+        for (i, cur_roll_max) in rolling_max.iter_mut().enumerate() {
+            let end = (i + look_back).min(self.track_len);
+            while next < end {
+                while best
+                    .back()
+                    .is_some_and(|&b| self.scores[b] <= self.scores[next])
+                {
+                    best.pop_back();
+                }
+                best.push_back(next);
+                next += 1;
             }
-            let relevant_scores = &self.scores[start..end];
-            *cur_roll_max = *relevant_scores
-                .iter()
-                .max_by_key(|x| NotNan::new(**x).unwrap())
-                .unwrap_or(&-1.0);
+            while best.front().is_some_and(|&b| b + look_back < i) {
+                best.pop_front();
+            }
+            if let Some(&b) = best.front() {
+                *cur_roll_max = self.scores[b];
+            }
         }
         rolling_max
     }
