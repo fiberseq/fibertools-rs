@@ -214,3 +214,13 @@ fn call_past_end_keeps_m6a() {
         }
     }
 }
+
+// Without a sequence, the MA read length is checked against the CIGAR.
+#[test]
+fn ma_length_checked_without_sequence() {
+    for (cigar, ignored) in [("100H400M", true), ("100S400M", false)] {
+        let mut r = synth_aligned(b"", cigar, 256);
+        r.push_aux(b"Ma", Aux::String("500;nuc.:201-100")).unwrap();
+        assert_eq!(is_untagged(&r), ignored, "{cigar}");
+    }
+}

@@ -29,7 +29,8 @@
 use anyhow::{bail, Result};
 use molecular_annotation::{ma_family_tags, Encoding, MolecularAnnotations, QualitySpec, Strand};
 use rust_htslib::bam::{self, record::Aux};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Mutex;
 
 /// Annotation type names used by fibertools-rs.
@@ -94,16 +95,18 @@ pub fn read_record(record: &bam::Record) -> Result<MolecularAnnotations> {
     Ok(annot)
 }
 
-/// Number of reads whose Fiber-seq tags were ignored, by reason.
-static IGNORED_TAGS: Mutex<BTreeMap<&str, usize>> = Mutex::new(BTreeMap::new());
+/// Hashes of the alignments whose Fiber-seq tags were ignored, by reason.
+/// Some commands read the BAM more than once, so a plain counter would overcount.
+static IGNORED_TAGS: Mutex<BTreeMap<&str, HashSet<u64>>> = Mutex::new(BTreeMap::new());
 
 /// Count a read with ignored tags. Warns once per reason.
 fn log_ignored(record: &bam::Record, why: &'static str) {
+    let mut hasher = DefaultHasher::new();
+    (record.qname(), record.flags(), record.tid(), record.pos()).hash(&mut hasher);
     let first = {
         let mut ignored = IGNORED_TAGS.lock().unwrap();
-        let n = ignored.entry(why).or_insert(0);
-        *n += 1;
-        *n == 1
+        let reads = ignored.entry(why).or_default();
+        reads.insert(hasher.finish()) && reads.len() == 1
     };
     let level = if first {
         log::Level::Warn
@@ -120,11 +123,7 @@ fn log_ignored(record: &bam::Record, why: &'static str) {
 /// Return empty annotations for this read.
 fn ignore_tags(record: &bam::Record, why: &'static str) -> MolecularAnnotations {
     log_ignored(record, why);
-    let read_length = match record.seq_len() {
-        0 => cigar_query_len(record),
-        n => n as u32,
-    };
-    let mut annot = MolecularAnnotations::new(read_length);
+    let mut annot = MolecularAnnotations::new(query_len(record));
     annot.set_aligned_blocks_raw(
         molecular_annotation::AlignedBlocks::from_record(record),
         record.is_reverse(),
@@ -135,7 +134,8 @@ fn ignore_tags(record: &bam::Record, why: &'static str) -> MolecularAnnotations 
 /// Log how many reads had their tags ignored, by reason.
 pub fn report_ignored_tags() {
     let ignored = IGNORED_TAGS.lock().unwrap();
-    for (why, n) in ignored.iter() {
+    for (why, reads) in ignored.iter() {
+        let n = reads.len();
         log::warn!("Ignored Fiber-seq tags on {n} read(s) in total: {why}.");
     }
     if !ignored.is_empty() {
@@ -146,11 +146,12 @@ pub fn report_ignored_tags() {
     }
 }
 
-/// Read length from the CIGAR, without hard clips.
-fn cigar_query_len(record: &bam::Record) -> u32 {
+/// Sequence length, or the length from the CIGAR if there is no sequence.
+/// Hard clips are not counted.
+fn query_len(record: &bam::Record) -> u32 {
     use rust_htslib::bam::record::Cigar;
-    if record.cigar_len() == 0 {
-        return 0;
+    if record.seq_len() > 0 || record.cigar_len() == 0 {
+        return record.seq_len() as u32;
     }
     record
         .cigar()
@@ -175,8 +176,9 @@ pub(crate) fn tag_mismatch(record: &bam::Record) -> Option<&'static str> {
         cigar.leading_hardclips() > 0 || cigar.trailing_hardclips() > 0
     };
     if let Some((ma, _, _)) = ma_family_tags(record) {
-        if let Some(read_length) = ma.split(';').next().and_then(|s| s.parse::<usize>().ok()) {
-            if seq_len > 0 && read_length != seq_len {
+        if let Some(read_length) = ma.split(';').next().and_then(|s| s.parse::<u32>().ok()) {
+            let query_len = query_len(record);
+            if query_len > 0 && read_length != query_len {
                 return Some("the read length in the MA tag does not match the sequence");
             }
             // MA matches, so trust MM/ML too.
