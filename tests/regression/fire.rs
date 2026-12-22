@@ -27,9 +27,8 @@ fn fire_on_legacy_input_strips_consumed_legacy_tags() {
     }
 }
 
-// Hard-clipped supplementaries (#136) are written unscored with their stale tags
-// stripped; primaries are still scored.
-fn assert_fire_cleans_stale_records(bam: &str, n_scored: usize, n_cleaned: usize) {
+// ft fire removes the tags from hard-clipped reads and scores the others (#136).
+fn assert_fire_removes_mismatched_tags(bam: &str, n_scored: usize, n_cleaned: usize) {
     let scored = NamedTempFile::with_suffix(".bam").unwrap();
     run(&[
         "fire",
@@ -48,12 +47,12 @@ fn assert_fire_cleans_stale_records(bam: &str, n_scored: usize, n_cleaned: usize
         if rec.is_supplementary() {
             assert!(
                 !ma.trim_end_matches(';').contains(';'),
-                "{bam}: stale record kept annotations: {ma}"
+                "{bam}: annotations not removed: {ma}"
             );
             for tag in [b"as", b"ns", b"MM", b"ML", b"MN"] {
                 assert!(
                     rec.aux(tag).is_err(),
-                    "{bam}: stale {} survived",
+                    "{bam}: {} not removed",
                     String::from_utf8_lossy(tag)
                 );
             }
@@ -71,12 +70,12 @@ fn assert_fire_cleans_stale_records(bam: &str, n_scored: usize, n_cleaned: usize
 
 #[test]
 fn fire_cleans_hard_clipped_legacy_records() {
-    assert_fire_cleans_stale_records("ont_hardclip_supplementary.bam", 2, 2);
+    assert_fire_removes_mismatched_tags("ont_hardclip_supplementary.bam", 2, 2);
 }
 
 #[test]
 fn fire_cleans_hard_clipped_mm_ml_records() {
-    assert_fire_cleans_stale_records("ont_hardclip_mmml.bam", 1, 1);
+    assert_fire_removes_mismatched_tags("ont_hardclip_mmml.bam", 1, 1);
 }
 
 fn extract_fdrs(out: &str) -> Vec<f64> {

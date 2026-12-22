@@ -54,9 +54,8 @@ type MspInput<'a> = (&'a [u32], &'a [u32], Option<&'a [u8]>);
 /// Tolerant of malformed MM/ML — the library handles those internally
 /// without panicking.
 pub fn read_record(record: &bam::Record) -> Result<MolecularAnnotations> {
-    // Decide before parsing: MM/ML from another read only yields truncation noise.
-    if let Some(why) = record_frame_reason(record) {
-        return Ok(untagged(record, &why));
+    if let Some(why) = tag_mismatch(record) {
+        return Ok(ignore_tags(record, &why));
     }
     let mut annot = MolecularAnnotations::from_record(record);
     // If MA tag is absent, also ingest legacy nuc/msp tags. The library
@@ -83,31 +82,22 @@ pub fn read_record(record: &bam::Record) -> Result<MolecularAnnotations> {
             merge_missing_types(&mut annot, read_legacy_fibertig(record)?);
         }
     }
-    if let Some(why) = model_frame_reason(&annot, record) {
-        return Ok(untagged(record, &why));
+    if let Some(why) = annotation_mismatch(&annot, record) {
+        return Ok(ignore_tags(record, &why));
     }
     Ok(annot)
 }
 
-/// Records whose annotations were dropped because their tags did not fit SEQ.
-static STALE_FRAMES: AtomicUsize = AtomicUsize::new(0);
+/// Number of reads whose Fiber-seq tags were ignored.
+static IGNORED_TAGS: AtomicUsize = AtomicUsize::new(0);
 
-const HARD_CLIP_REMEDY: &str = "Realign with soft clipping: pbmm2 align (PacBio; it never \
-     hard-clips), dorado aligner --mm2-opts \"-Y\", or minimap2 -Y -y. Or drop supplementary \
-     alignments with -F 2048.";
-
-/// Empty annotations for a record whose tags describe another read (#136, #31).
-/// Warns on the first one; [`report_stale_frames`] prints the total.
-fn untagged(record: &bam::Record, why: &str) -> MolecularAnnotations {
+/// Log why this read's tags are ignored and return empty annotations for it.
+fn ignore_tags(record: &bam::Record, why: &str) -> MolecularAnnotations {
     let qname = String::from_utf8_lossy(record.qname());
-    if STALE_FRAMES.fetch_add(1, Ordering::Relaxed) == 0 {
-        log::warn!(
-            "some records carry Fiber-seq tags that do not match their SEQ (usually hard-clipped \
-             supplementary alignments). They are treated as untagged reads; a total is printed at \
-             exit. {HARD_CLIP_REMEDY}\nfirst such record: {qname}: {why}"
-        );
+    if IGNORED_TAGS.fetch_add(1, Ordering::Relaxed) == 0 {
+        log::warn!("Ignoring Fiber-seq tags on {qname}: {why}. Total printed at the end.");
     } else {
-        log::debug!("dropping annotations for {qname}: {why}");
+        log::debug!("Ignoring Fiber-seq tags on {qname}: {why}.");
     }
     let read_length = match record.seq_len() {
         0 => cigar_query_len(record),
@@ -121,18 +111,19 @@ fn untagged(record: &bam::Record, why: &str) -> MolecularAnnotations {
     annot
 }
 
-/// Log how many records had mismatched tags. Called once at exit by `main`.
-pub fn report_stale_frames() {
-    let n = STALE_FRAMES.load(Ordering::Relaxed);
+/// Log how many reads had their tags ignored.
+pub fn report_ignored_tags() {
+    let n = IGNORED_TAGS.load(Ordering::Relaxed);
     if n > 0 {
         log::warn!(
-            "dropped annotations on {n} record(s) whose Fiber-seq tags did not match their SEQ. \
-             {HARD_CLIP_REMEDY}"
+            "Ignored Fiber-seq tags on {n} read(s) because they did not match the sequence, \
+             usually due to hard clipping. To keep them, realign with soft clipping \
+             (-Y in minimap2 or dorado aligner)."
         );
     }
 }
 
-/// Query bases the CIGAR consumes, hard clips excluded.
+/// Read length from the CIGAR, without hard clips.
 fn cigar_query_len(record: &bam::Record) -> u32 {
     use rust_htslib::bam::record::Cigar;
     if record.cigar_len() == 0 {
@@ -152,20 +143,10 @@ fn cigar_query_len(record: &bam::Record) -> u32 {
         .sum()
 }
 
-/// True when a present SEQ disagrees with the recorded read length
-/// (something rewrote the read after tagging). SEQ-less records are never
-/// stale: the MA read length is the frame.
-pub(crate) fn read_length_is_stale(read_length: u32, seq_len: usize) -> bool {
-    seq_len > 0 && read_length as usize != seq_len
-}
-
-/// Why a record's Fiber-seq tags describe a different read than its SEQ:
-/// - MA: its own read length. SEQ-less records are never stale.
-/// - legacy arrays: no length is recorded, so any hard clip or missing SEQ.
-/// - MM/ML: the SAM `MN` tag when present, else hard clips.
-pub(crate) fn record_frame_reason(record: &bam::Record) -> Option<String> {
+/// Check that the tags match the read's sequence. Returns the reason if not.
+pub(crate) fn tag_mismatch(record: &bam::Record) -> Option<String> {
     let seq_len = record.seq_len();
-    // cigar() on a record without one trips a debug assertion in rust-htslib.
+    // cigar() panics in debug builds if the record has no CIGAR.
     let hard_clipped = record.cigar_len() > 0 && {
         let cigar = record.cigar();
         cigar.leading_hardclips() > 0 || cigar.trailing_hardclips() > 0
@@ -174,31 +155,36 @@ pub(crate) fn record_frame_reason(record: &bam::Record) -> Option<String> {
         if let Some(read_length) = ma.split(';').next().and_then(|s| s.parse::<usize>().ok()) {
             if seq_len > 0 && read_length != seq_len {
                 return Some(format!(
-                    "MA read length {read_length} does not match the {seq_len} bp sequence"
+                    "the MA tag is for a {read_length} bp read but the sequence is {seq_len} bp"
                 ));
             }
-            // MA written for this SEQ vouches for the MM/ML next to it.
+            // MA matches, so trust MM/ML too.
             return None;
         }
     } else if has_legacy_nuc_msp(record) || has_legacy_fibertig(record) {
         if hard_clipped {
-            return Some("legacy nuc/msp tags on a hard-clipped alignment".to_string());
+            return Some(
+                "the read is hard-clipped but its nucleosome/MSP tags are not".to_string(),
+            );
         }
         if seq_len == 0 {
-            return Some("legacy nuc/msp tags on a record without SEQ".to_string());
+            return Some("it has nucleosome/MSP tags but no sequence".to_string());
         }
     }
     if matches!(record.aux(b"MM"), Ok(Aux::String(_))) {
         if seq_len == 0 {
-            // minimap2 -y writes SEQ-less secondaries.
-            return Some("MM/ML on a record without SEQ".to_string());
+            return Some("it has MM/ML tags but no sequence".to_string());
         }
         match record.aux(b"MN").ok().and_then(aux_as_usize) {
             Some(mn) if mn != seq_len => {
-                return Some(format!("MN {mn} does not match the {seq_len} bp sequence"));
+                return Some(format!(
+                    "the MN tag is for a {mn} bp read but the sequence is {seq_len} bp"
+                ));
             }
             None if hard_clipped => {
-                return Some("MM/ML on a hard-clipped alignment without an MN tag".to_string());
+                return Some(
+                    "the read is hard-clipped and has no MN tag to check MM/ML against".to_string(),
+                );
             }
             _ => {}
         }
@@ -218,16 +204,15 @@ fn aux_as_usize(aux: Aux) -> Option<usize> {
     }
 }
 
-/// Backstop behind [`record_frame_reason`]: the parsed read length differs
-/// from SEQ, or an annotation ends past it.
-fn model_frame_reason(annot: &MolecularAnnotations, record: &bam::Record) -> Option<String> {
+/// Check that the parsed annotations fit in the read's sequence.
+fn annotation_mismatch(annot: &MolecularAnnotations, record: &bam::Record) -> Option<String> {
     let seq_len = record.seq_len();
     if seq_len == 0 {
         return None;
     }
     if read_length_is_stale(annot.read_length, seq_len) {
         return Some(format!(
-            "MA read length {} does not match the {seq_len} bp sequence",
+            "the MA tag is for a {} bp read but the sequence is {seq_len} bp",
             annot.read_length
         ));
     }
@@ -241,7 +226,7 @@ fn model_frame_reason(annot: &MolecularAnnotations, record: &bam::Record) -> Opt
         })
         .map(|t| {
             format!(
-                "{} coordinates extend past the {seq_len} bp sequence",
+                "a {} annotation ends past the {seq_len} bp sequence",
                 t.name
             )
         })
@@ -262,6 +247,13 @@ pub fn sync_fiberseq_callable(
         let (min_msp, min_ave) = filters.callable_minimums();
         derive_fiberseq_callable(annot, min_msp, min_ave);
     }
+}
+
+/// True when a present SEQ disagrees with the recorded read length
+/// (something rewrote the read after tagging). SEQ-less records are never
+/// stale: the MA read length is the frame.
+pub(crate) fn read_length_is_stale(read_length: u32, seq_len: usize) -> bool {
+    seq_len > 0 && read_length as usize != seq_len
 }
 
 /// True when the callable state can be derived: calling ran (nuc or msp
@@ -397,8 +389,7 @@ fn merge_missing_types(dst: &mut MolecularAnnotations, src: MolecularAnnotations
 /// Producers that create or modify base mods must instead call
 /// [`write_record_with_basemods`], which canonically re-emits MM/ML.
 pub fn write_record(record: &mut bam::Record, annot: &MolecularAnnotations) {
-    if record_frame_reason(record).is_some() {
-        // The reader dropped these tags; leave none behind for another tool.
+    if tag_mismatch(record).is_some() {
         strip_all_fiber_tags(record);
     } else {
         strip_consumed_legacy_tags(record);
@@ -406,7 +397,7 @@ pub fn write_record(record: &mut bam::Record, annot: &MolecularAnnotations) {
     annot.to_record(record);
 }
 
-/// Remove every Fiber-seq tag fibertools can read, base mods included.
+/// Remove all Fiber-seq and base mod tags.
 fn strip_all_fiber_tags(record: &mut bam::Record) {
     for tag in [
         b"ns", b"nl", b"as", b"al", b"aq", b"fs", b"fl", b"fa", b"MM", b"ML", b"MN", b"Ma", b"Aq",
@@ -502,7 +493,7 @@ fn has_legacy_fibertig(record: &bam::Record) -> bool {
 pub fn write_record_with_basemods(record: &mut bam::Record, annot: &MolecularAnnotations) {
     write_record(record, annot);
     annot.write_mm_ml(record);
-    // MN lets any reader tell when a later hard clip makes MM/ML stale.
+    // MN is the sequence length MM/ML were written for.
     record.remove_aux(b"MN").ok();
     let seq_len = record.seq_len();
     if seq_len > 0 && matches!(record.aux(b"MM"), Ok(Aux::String(_))) {
@@ -1121,7 +1112,7 @@ mod tests {
 
     #[test]
     fn rewrite_replaces_ma_tag_instead_of_appending() {
-        // 300 bp so the msps below fit SEQ.
+        // 300 bp so the MSPs below fit.
         let mut record = synth_record(&b"ATCGATCGAT".repeat(30));
         let qspec_q = "Q".parse::<QualitySpec>().unwrap();
 

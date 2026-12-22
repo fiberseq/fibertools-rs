@@ -327,7 +327,6 @@ fn qc_custom_minimums_reach_state_rows() {
     assert_eq!(filt, 0, "filtered column agrees with the statet rows");
 }
 
-// Records whose tags did not match SEQ count as Untagged in ft qc (#136).
 #[test]
 fn qc_counts_hard_clipped_records_as_untagged() {
     let out = run(&[

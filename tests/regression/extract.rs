@@ -102,7 +102,7 @@ fn extract_reads_ma_spelled_fixture() {
     insta::assert_snapshot!(select_bed12_cols(&out, BED12_COLS));
 }
 
-// Hard-clipped supplementaries (#136) report `.` for nuc, msp and m6a; primaries do not.
+// Hard-clipped reads have no nuc, msp or m6a in the output (#136).
 fn assert_supplementaries_untagged(bam: &str, n_primary: usize, n_supp: usize) {
     let out = run(&["extract", "--all", "-", fixture(bam).to_str().unwrap()]);
     let mut lines = out.lines();
@@ -130,13 +130,11 @@ fn assert_supplementaries_untagged(bam: &str, n_primary: usize, n_supp: usize) {
     assert_eq!((seen_primary, seen_supp), (n_primary, n_supp), "{bam}");
 }
 
-// Legacy tags only: caught by the hard clip.
 #[test]
 fn extract_drops_legacy_annotations_on_hard_clipped_reads() {
     assert_supplementaries_untagged("ont_hardclip_supplementary.bam", 2, 2);
 }
 
-// MM/ML/MN copied from the full read: caught by MN != SEQ length.
 #[test]
 fn extract_drops_mm_ml_on_hard_clipped_reads() {
     assert_supplementaries_untagged("ont_hardclip_mmml.bam", 1, 1);

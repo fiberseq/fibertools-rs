@@ -35,10 +35,10 @@ ft --help
 
 ## Input BAM requirements
 
-Fiber-seq tags (`MM`/`ML`, `ns`/`nl`/`as`/`al`, `Ma`) describe the full read. Aligners that hard-clip supplementary alignments copy those tags unchanged onto the clipped record, where they no longer match `SEQ`. `ft` drops the tags on such records and warns. To keep calls on supplementary alignments, align with soft clipping:
+Align with soft clipping. If a read is hard-clipped, its Fiber-seq tags no longer match its sequence and `ft` ignores them.
 
-- PacBio: `pbmm2 align` (it never hard-clips).
-- ONT: `dorado aligner --mm2-opts "-Y" ...`, or `samtools fastq -T '*' in.bam | minimap2 -Y -y -ax map-ont ref.fa -`. minimap2 also writes SEQ-less secondary alignments by default; their tags are dropped too, so add `--secondary=no` or filter with `-F 256`.
+- PacBio: `pbmm2 align` (always soft-clips).
+- ONT: `dorado aligner --mm2-opts "-Y"`, or `minimap2 -Y -y`.
 
 # Highlighted subcommands for `fibertools-rs`
 

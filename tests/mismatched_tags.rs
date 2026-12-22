@@ -1,5 +1,4 @@
-//! Tags that do not match a record's SEQ are dropped on read and stripped on
-//! write (#136), checked on synthetic records.
+//! Tags that do not match a read's sequence are ignored and removed (#136).
 
 use fibertools_rs::utils::ma_io::{
     read_record, write_record, write_record_with_basemods, NUC_TYPE,
@@ -11,13 +10,12 @@ fn is_untagged(record: &bam::Record) -> bool {
     read_record(record).unwrap().annotation_types.is_empty()
 }
 
-/// A mapped synthetic record with the given SEQ, CIGAR and flags.
 fn synth_aligned(seq: &[u8], cigar: &str, flags: u16) -> bam::Record {
     use rust_htslib::bam::record::CigarString;
     let mut record = bam::Record::new();
     let qual = vec![60u8; seq.len()];
     let cigar = CigarString::try_from(cigar).expect("cigar parses");
-    record.set(b"frame_test", Some(&cigar), seq, &qual);
+    record.set(b"read", Some(&cigar), seq, &qual);
     record.set_flags(flags);
     record.set_tid(0);
     record.set_pos(0);
@@ -39,10 +37,9 @@ fn nuc_starts(record: &bam::Record) -> Vec<u32> {
         .unwrap_or_default()
 }
 
-// MA carries its own frame: a mismatch is stale on either strand, a
-// match is fine even with hard clips (tags computed after clipping).
+// The read length in the MA tag must equal the sequence length.
 #[test]
-fn stale_frame_ma_read_length() {
+fn ma_length_must_match_sequence() {
     let seq = b"ACGT".repeat(50); // 200 bp
     for flags in [0u16, 16] {
         let mut r = synth_aligned(&seq, "200M", flags);
@@ -52,7 +49,7 @@ fn stale_frame_ma_read_length() {
         assert_eq!(
             read_record(&r).unwrap().read_length,
             200,
-            "frame reset to SEQ"
+            "read length from sequence"
         );
     }
     let mut r = synth_aligned(&seq, "50H200M", 2048);
@@ -61,10 +58,9 @@ fn stale_frame_ma_read_length() {
     assert_eq!(nuc_starts(&r), vec![9], "MA text is 1-based");
 }
 
-// Legacy tags carry no frame: any hard clip is stale even when every
-// coordinate fits, a soft clip is not, and no SEQ is.
+// ns/nl tags are ignored on hard-clipped reads and reads without a sequence.
 #[test]
-fn stale_frame_legacy_uses_hard_clips() {
+fn legacy_tags_ignored_on_hard_clipped_reads() {
     let seq = b"ACGT".repeat(50);
     let mut fits = synth_aligned(&seq, "30H200M", 2048);
     legacy(&mut fits, &[10, 100], &[20, 20]);
@@ -89,15 +85,12 @@ fn stale_frame_legacy_uses_hard_clips() {
     assert!(is_untagged(&seqless));
     let annot = read_record(&seqless).unwrap();
     assert!(annot.annotation_types.is_empty());
-    assert_eq!(
-        annot.read_length, 200,
-        "frame from the CIGAR when SEQ is absent"
-    );
+    assert_eq!(annot.read_length, 200, "read length from CIGAR");
 }
 
-// MM/ML: MN is the frame when present, hard clips otherwise.
+// MM/ML are checked against MN, or ignored on hard-clipped reads without MN.
 #[test]
-fn stale_frame_mm_ml_uses_mn_then_hard_clips() {
+fn mm_ml_checked_against_mn() {
     let seq = b"ACGT".repeat(50);
     let mm = |r: &mut bam::Record| {
         r.push_aux(b"MM", Aux::String("A+a.,0;")).unwrap();
@@ -130,15 +123,14 @@ fn stale_frame_mm_ml_uses_mn_then_hard_clips() {
     mm(&mut no_mn_soft);
     assert!(!is_untagged(&no_mn_soft));
 
-    // An MA tag written for this SEQ vouches for the MM/ML next to it:
-    // that is the shape fibertools' own writers produce.
-    let mut ma_vouches = synth_aligned(&seq, "50H200M", 2048);
-    mm(&mut ma_vouches);
-    ma_vouches
+    // If the MA tag matches, MM/ML are kept.
+    let mut ma_matches = synth_aligned(&seq, "50H200M", 2048);
+    mm(&mut ma_matches);
+    ma_matches
         .push_aux(b"Ma", Aux::String("200;nuc.:10-40"))
         .unwrap();
-    assert!(!is_untagged(&ma_vouches));
-    let annot = read_record(&ma_vouches).unwrap();
+    assert!(!is_untagged(&ma_matches));
+    let annot = read_record(&ma_matches).unwrap();
     assert!(annot.get_type(NUC_TYPE).is_some());
     assert!(annot
         .get_type(fibertools_rs::utils::basemods::M6A_TYPE)
@@ -149,8 +141,6 @@ fn stale_frame_mm_ml_uses_mn_then_hard_clips() {
     assert!(is_untagged(&seqless));
 }
 
-// fibertools' own base-mod writer records the frame (MN) so its output
-// survives a later hard clip check, including on a hard-clipped record.
 #[test]
 fn write_record_with_basemods_writes_mn_and_reads_back() {
     use fibertools_rs::utils::basemods::{canonical_header, M6A_TYPE};
@@ -173,10 +163,8 @@ fn write_record_with_basemods_writes_mn_and_reads_back() {
     assert!(back.get_type(M6A_TYPE).is_some(), "m6a lost on re-read");
 }
 
-// A stale record leaves the writer as an honest untagged read: no legacy
-// arrays, no MM/ML/MN, and an MA tag whose frame is SEQ.
 #[test]
-fn write_record_strips_every_tag_of_a_stale_record() {
+fn write_record_removes_mismatched_tags() {
     let seq = b"ACGT".repeat(50);
     let mut r = synth_aligned(&seq, "30H200M", 2048);
     legacy(&mut r, &[10], &[20]);
@@ -189,7 +177,7 @@ fn write_record_strips_every_tag_of_a_stale_record() {
     for tag in [b"ns", b"nl", b"MM", b"ML"] {
         assert!(
             r.aux(tag).is_err(),
-            "{} survived",
+            "{} not removed",
             String::from_utf8_lossy(tag)
         );
     }
@@ -200,7 +188,6 @@ fn write_record_strips_every_tag_of_a_stale_record() {
     );
 }
 
-// An unmapped record has no CIGAR to read hard clips from.
 #[test]
 fn record_without_cigar_reads() {
     let mut r = bam::Record::new();
