@@ -234,8 +234,6 @@ fn process_chromosome_pileup_both(
         shuffled_pos_cov
     );
 
-    // Extract pileup records at positions where EITHER real or shuffled has coverage
-    // This ensures both tracks use the same position set
     let mut real_records = Vec::new();
     let mut shuffled_records = Vec::new();
 
@@ -245,18 +243,11 @@ fn process_chromosome_pileup_both(
         let real_score = real_track.scores[i];
         let shuffled_score = shuffled_track.scores[i];
 
-        // Skip positions with:
-        // - No coverage (cov <= 0)
-        // - Invalid scores (score < 0), which indicates low FIRE coverage
-        // - Coverage outside min/max thresholds (matching Python filtering)
-        let skip_real = real_cov <= 0
-            || real_score < 0.0
-            || real_cov < min_cov_threshold
-            || real_cov > max_cov_threshold;
-        let skip_shuffled = shuffled_cov <= 0
-            || shuffled_score < 0.0
-            || shuffled_cov < min_cov_threshold
-            || shuffled_cov > max_cov_threshold;
+        // Like FIRE's fdr-table.py: keep a position only if BOTH tracks are in the coverage range.
+        let out_of_range = real_cov.min(shuffled_cov) < min_cov_threshold
+            || real_cov.max(shuffled_cov) > max_cov_threshold;
+        let skip_real = out_of_range || real_cov <= 0 || real_score < 0.0;
+        let skip_shuffled = out_of_range || shuffled_cov <= 0 || shuffled_score < 0.0;
 
         // Add real record at positions with valid coverage and score
         if !skip_real {
