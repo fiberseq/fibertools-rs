@@ -49,6 +49,18 @@ git_tag_name = "molecular-annotation-v{{ version }}"
 # features_always_increment_minor defaults false -> keeps MA low (feat -> patch).
 
 [changelog]
+# The release-plz defaults plus a section for perf, which otherwise goes under
+# "Other". Sections are printed in alphabetical order.
+commit_parsers = [
+    { message = "^feat", group = "added" },
+    { message = "^changed", group = "changed" },
+    { message = "^deprecated", group = "deprecated" },
+    { message = "^removed", group = "removed" },
+    { message = "^fix", group = "fixed" },
+    { message = "^security", group = "security" },
+    { message = "^perf", group = "improved performance" },
+    { message = "^.*", group = "other" },
+]
 # Link each entry to its pull request, or to its commit when no PR is
 # known. release-plz fills commit.remote from the GitHub API in CI, so
 # rebase-merged commits resolve to their PR too. Same config as rustybam.
