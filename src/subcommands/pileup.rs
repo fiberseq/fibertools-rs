@@ -1075,10 +1075,14 @@ fn run_rgn(
         }
 
         // Fetch fibers from the region using the new iterator-based approach
-        let fiber_iter =
-            pileup_opts
-                .input
-                .fetch_fibers(bam, chrom, Some(chrom_start), Some(chrom_end))?;
+        let mut fiber_iter = pileup_opts
+            .input
+            .fetch_fibers(bam, chrom, Some(chrom_start), Some(chrom_end))?
+            .peekable();
+        // nothing is written for windows without reads
+        if fiber_iter.peek().is_none() {
+            continue;
+        }
 
         // make the pileup
         log::debug!("Initializing pileup for {chrom}:{chrom_start}-{chrom_end}");
