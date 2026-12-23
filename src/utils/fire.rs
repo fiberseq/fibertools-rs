@@ -88,65 +88,12 @@ pub fn get_bins(mid_point: i64, bin_num: i64, bin_width: i64, max_end: i64) -> V
     bins
 }
 
-/// get the maximum and median rle of m6a in a window
-fn get_m6a_rle_data(m6a_view: &AnnotationTypeView, start: i64, end: i64) -> (f32, f32) {
-    let mut m6a_rles = vec![];
-    let mut max = 0;
-    let mut _max_pos = 0;
-    // if you are a position, on average you will be in an rle length of weighted_rle
-    let mut weighted_rle = 0.0;
-    for (m6a_1, m6a_2) in m6a_view
-        .infos()
-        .iter()
-        .map(|a| a.query_start as i64)
-        .tuple_windows()
-    {
-        // we only want m6a in the window
-        if m6a_1 < start || m6a_1 > end || m6a_2 < start || m6a_2 > end {
-            continue;
-        }
-        // distance between m6a sites
-        let rle = (m6a_2 - m6a_1).abs();
-        m6a_rles.push(rle);
-        // update max
-        if rle > max {
-            max = rle;
-            _max_pos = ((m6a_1 + m6a_2) / 2 - (end + start) / 2).abs();
-        }
-        // update weighted rle
-        weighted_rle += (rle * rle) as f32;
-    }
-    weighted_rle /= (end - start) as f32;
-
-    if m6a_rles.is_empty() {
-        return (-1.0, -1.0);
-    }
-    let mid_length = m6a_rles.len() / 2;
-    let (_, median, _) = m6a_rles.select_nth_unstable(mid_length);
-    (weighted_rle, *median as f32)
-}
-
-const FEATS_IN_USE: [&str; 3] = [
-    "m6a_count",
-    //"at_count",
-    //"count_5mc",
-    "frac_m6a",
-    "m6a_fc",
-    //"max_m6a_rle",
-    //"max_m6a_rle_pos",
-    // "weighted_m6a_rle",
-    //"median_m6a_rle",
-];
+const FEATS_IN_USE: [&str; 3] = ["m6a_count", "frac_m6a", "m6a_fc"];
 #[derive(Debug, Clone, Builder)]
 pub struct FireFeatsInRange {
     pub m6a_count: f32,
-    pub at_count: f32,
-    #[allow(unused)]
-    pub count_5mc: f32,
     pub frac_m6a: f32,
     pub m6a_fc: f32,
-    pub weighted_m6a_rle: f32,
-    pub median_m6a_rle: f32,
 }
 
 impl FireFeatsInRange {
@@ -166,7 +113,6 @@ pub struct FireFeats<'a> {
     /// per-base windowing loop in `msp_get_fire_features` scans cached
     /// query coordinates instead of re-lifting every annotation per call.
     m6a_view: AnnotationTypeView<'a>,
-    cpg_view: AnnotationTypeView<'a>,
     #[allow(unused)]
     at_count: usize,
     m6a_count: usize,
@@ -193,7 +139,6 @@ impl<'a> FireFeats<'a> {
         let mut rtn = Self {
             rec,
             m6a_view: rec.m6a(),
-            cpg_view: rec.cpg(),
             at_count: 0,
             m6a_count: 0,
             frac_m6a: 0.0,
@@ -248,10 +193,6 @@ impl<'a> FireFeats<'a> {
         self.get_bp_count(start, end, b'A') + self.get_bp_count(start, end, b'T')
     }
 
-    fn get_5mc_count(&self, start: i64, end: i64) -> usize {
-        self.cpg_view.count_query_in(start, end)
-    }
-
     fn get_m6a_count(&self, start: i64, end: i64) -> usize {
         let mut m6a_count = self.m6a_view.count_query_in(start, end);
 
@@ -288,23 +229,17 @@ impl<'a> FireFeats<'a> {
     fn feats_in_range(&self, start: i64, end: i64) -> FireFeatsInRange {
         let m6a_count = self.get_m6a_count(start, end);
         let at_count = self.get_at_count(start, end);
-        let count_5mc = self.get_5mc_count(start, end);
         let frac_m6a = if at_count > 0 {
             m6a_count as f32 / at_count as f32
         } else {
             0.0
         };
         let m6a_fc = self.m6a_fc_over_expected(m6a_count, at_count);
-        let (weighted_m6a_rle, median_m6a_rle) = get_m6a_rle_data(&self.m6a_view, start, end);
 
         FireFeatsInRange {
             m6a_count: m6a_count as f32,
-            at_count: at_count as f32,
-            count_5mc: count_5mc as f32,
             frac_m6a,
             m6a_fc,
-            weighted_m6a_rle,
-            median_m6a_rle,
         }
     }
 
@@ -389,12 +324,8 @@ impl<'a> FireFeats<'a> {
             .chain(bin_feats.iter());
         for feat_set in feat_sets {
             rtn.push(feat_set.m6a_count);
-            //rtn.push(feat_set.at_count);
-            //rtn.push(feat_set.count_5mc);
             rtn.push(feat_set.frac_m6a);
             rtn.push(feat_set.m6a_fc);
-            //rtn.push(feat_set.weighted_m6a_rle);
-            //rtn.push(feat_set.median_m6a_rle);
         }
         rtn
     }

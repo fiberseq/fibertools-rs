@@ -40,3 +40,26 @@ fn stream_survives_a_fully_filtered_chunk() {
         "reads after a fully-filtered chunk must still stream"
     );
 }
+
+/// `count_query_in` binary searches, so basemod starts must be sorted on both strands.
+#[test]
+fn count_query_in_matches_a_full_scan() {
+    let mut strands = std::collections::HashSet::new();
+    let mut n_calls = 0;
+    for path in ["tests/data/revio.bam", "tests/data/ONT.NAPA.bam"] {
+        let mut bam = bam::Reader::from_path(path).unwrap();
+        for fiber in FiberseqRecords::new(&mut bam, FiberFilters::default()) {
+            strands.insert(fiber.record.is_reverse());
+            for view in [fiber.m6a(), fiber.cpg()] {
+                let starts = view.starts();
+                n_calls += starts.len();
+                assert!(starts.is_sorted());
+                for st in (0..fiber.record.seq_len() as i64).step_by(37) {
+                    let scan = starts.iter().filter(|&&p| p >= st && p < st + 100);
+                    assert_eq!(view.count_query_in(st, st + 100), scan.count());
+                }
+            }
+        }
+    }
+    assert!(strands.len() == 2 && n_calls > 0);
+}
