@@ -6,10 +6,10 @@
 # automatically when molecular-annotation changes.
 
 [workspace]
-# Only open a release PR when there is a feat or fix. By default release-plz
+# Only open a release PR when there is a feat, fix or perf. By default release-plz
 # releases on ANY commit (chore/docs/ci included, as a patch); this restricts it
 # to meaningful changes. Breaking changes use feat!/fix!, which still match.
-release_commits = "^(feat|fix)[(:!]"
+release_commits = "^(feat|fix|perf)[(:!]"
 # The release-plz action installs cargo-semver-checks, so the check runs unless
 # turned off here, and it must be set in this [workspace] table to apply to
 # every package. It builds both the current source and the published baseline
