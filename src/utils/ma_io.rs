@@ -511,7 +511,9 @@ pub fn read_annotations(record: &bam::Record) -> Result<MolecularAnnotations> {
     if let Some(annot) = read_ma_tags(record)? {
         return Ok(annot);
     }
-    read_legacy_nuc_msp(record)
+    let mut annot = MolecularAnnotations::from_record(record);
+    merge_missing_types(&mut annot, read_legacy_nuc_msp(record)?);
+    Ok(annot)
 }
 
 fn read_ma_tags(record: &bam::Record) -> Result<Option<MolecularAnnotations>> {
@@ -527,8 +529,10 @@ fn read_ma_tags(record: &bam::Record) -> Result<Option<MolecularAnnotations>> {
     Ok(Some(annot))
 }
 
+/// Read only the legacy `ns`/`nl`/`as`/`al`/`aq` tags; MM/ML and aligned blocks
+/// come from the caller's `from_record`.
 fn read_legacy_nuc_msp(record: &bam::Record) -> Result<MolecularAnnotations> {
-    let mut annot = MolecularAnnotations::from_record(record);
+    let mut annot = MolecularAnnotations::new(record.seq_len() as u32);
 
     let ns = u32_array(record, b"ns");
     let nl = u32_array(record, b"nl");
@@ -614,7 +618,7 @@ fn read_legacy_nuc_msp(record: &bam::Record) -> Result<MolecularAnnotations> {
 fn read_legacy_fibertig(record: &bam::Record) -> Result<MolecularAnnotations> {
     use crate::utils::fibertig::FIBERTIG_TYPE;
 
-    let mut annot = MolecularAnnotations::from_record(record);
+    let mut annot = MolecularAnnotations::new(record.seq_len() as u32);
 
     let (Some(fs), Some(fl)) = (u32_array(record, b"fs"), u32_array(record, b"fl")) else {
         return Ok(annot);

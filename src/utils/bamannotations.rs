@@ -86,15 +86,12 @@ impl<'a> AnnotationTypeView<'a> {
     }
 
     /// Count annotations whose BAM-orient `query_start` falls in
-    /// `[start, end)`. Allocation-free over the memoized infos.
+    /// `[start, end)`. Allocation-free binary search over the
+    /// memoized infos, so starts must be sorted (basemods always are).
     pub fn count_query_in(&self, start: i64, end: i64) -> usize {
-        self.bam_ordered()
-            .iter()
-            .filter(|a| {
-                let pos = a.query_start as i64;
-                pos >= start && pos < end
-            })
-            .count()
+        let infos = self.bam_ordered();
+        let before = |pos: i64| infos.partition_point(|a| (a.query_start as i64) < pos);
+        before(end).saturating_sub(before(start))
     }
 
     pub fn starts(&self) -> Vec<i64> {
