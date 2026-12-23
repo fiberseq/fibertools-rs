@@ -87,6 +87,9 @@ noodles = { version = "0.100.0", features = ["fasta", "bed"] }
 molecular-annotation = { workspace = true, features = ["htslib"] }
 
 [build-dependencies]
+burn-import = { version = "0.18.0", default-features = false, features = [
+    "onnx",
+] }
 vergen-gitcl = { version = "9.1.0", features = [
     "build",
     "cargo",

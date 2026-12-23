@@ -6,14 +6,18 @@ use burn::tensor::backend::Backend;
 use burn::tensor::{Shape, Tensor};
 use std::sync::Once;
 
-#[path = "generated/revio.rs"]
-pub mod revio;
-#[path = "generated/three_two.rs"]
-pub mod three_two;
-#[path = "generated/two_two.rs"]
-pub mod two_two;
-#[path = "generated/two_zero.rs"]
-pub mod two_zero;
+pub mod two_zero {
+    include!(concat!(env!("OUT_DIR"), "/m6a_burn/two_zero.rs"));
+}
+pub mod two_two {
+    include!(concat!(env!("OUT_DIR"), "/m6a_burn/two_two.rs"));
+}
+pub mod three_two {
+    include!(concat!(env!("OUT_DIR"), "/m6a_burn/three_two.rs"));
+}
+pub mod revio {
+    include!(concat!(env!("OUT_DIR"), "/m6a_burn/revio.rs"));
+}
 
 #[cfg(feature = "tch")]
 pub type BurnDevice = burn::backend::libtorch::LibTorchDevice;
