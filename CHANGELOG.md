@@ -1,6 +1,27 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [0.15.0](https://github.com/fiberseq/fibertools-rs/compare/v0.14.0...v0.15.0) - 2026-12-23
+
+### Fixed
+
+- [**breaking**] ignore Fiber-seq tags that do not match the read sequence ([#162](https://github.com/fiberseq/fibertools-rs/pull/162))
+- and hide ft pg-lift. --bam passes the output BAM positionally to pg-pansn ([#153](https://github.com/fiberseq/fibertools-rs/pull/153))
+
+### Improved performance
+
+- make ft pileup 2.5-6x faster ([#168](https://github.com/fiberseq/fibertools-rs/pull/168))
+- speed up builds and tests, and skip empty regions in ft pileup ([#166](https://github.com/fiberseq/fibertools-rs/pull/166))
+- make ft fire 2-3x faster ([#167](https://github.com/fiberseq/fibertools-rs/pull/167))
+- build htslib with libdeflate and update gzp to 2.0 ([#164](https://github.com/fiberseq/fibertools-rs/pull/164))
+- speed up the rolling max used by ft call-peaks and ft pileup --rolling-max ([#165](https://github.com/fiberseq/fibertools-rs/pull/165))
+
+### Other
+
+- give perf changes their own changelog section ([#169](https://github.com/fiberseq/fibertools-rs/pull/169))
+- count perf commits when deciding what to release ([8ee68aa](https://github.com/fiberseq/fibertools-rs/commit/8ee68aa1457f7e416abfe83e9423b6865c0a6d53))
+- fix changelog heading and double PR links in release-plz template ([81acc0f](https://github.com/fiberseq/fibertools-rs/commit/81acc0fcf0a7c397b9a6b0fbc497d7a0e67dce4c))
+
 ## [0.14.0](https://github.com/fiberseq/fibertools-rs/compare/v0.13.1...v0.14.0) - 2026-11-05
 
 ### Added

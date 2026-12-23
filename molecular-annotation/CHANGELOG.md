@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.0.5](https://github.com/fiberseq/fibertools-rs/compare/molecular-annotation-v0.0.4...molecular-annotation-v0.0.5) - 2026-12-23
+
+### Improved performance
+
+- make ft fire 2-3x faster ([#167](https://github.com/fiberseq/fibertools-rs/pull/167))
 ## [0.0.4](https://github.com/fiberseq/fibertools-rs/compare/molecular-annotation-v0.0.3...molecular-annotation-v0.0.4) - 2026-11-05
 
 ### Added
