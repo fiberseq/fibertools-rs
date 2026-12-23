@@ -3,7 +3,7 @@ use crate::utils::bamannotations::primary_qual;
 use crate::utils::basemods::{CPG_TYPE, M6A_TYPE};
 use crate::utils::bio_io::BamChunk;
 use crate::utils::ma_io;
-use crate::utils::revcomp::revcomp;
+use bio::alphabets::dna::revcomp;
 use molecular_annotation::MolecularAnnotations;
 use rayon::iter::ParallelIterator;
 use rayon::prelude::IntoParallelRefMutIterator;

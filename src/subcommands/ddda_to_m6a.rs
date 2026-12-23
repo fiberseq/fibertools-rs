@@ -1,9 +1,9 @@
 use crate::cli::DddaToM6aOptions;
 use crate::utils::basemods;
 use crate::utils::ma_io;
-use crate::utils::revcomp::revcomp;
 use crate::*;
 use anyhow::Error;
+use bio::alphabets::dna::revcomp;
 use molecular_annotation::{Encoding, MolecularAnnotations, QualitySpec};
 use rayon::iter::ParallelIterator;
 use rayon::prelude::*;
