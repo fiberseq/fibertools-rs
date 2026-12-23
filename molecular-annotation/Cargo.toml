@@ -13,9 +13,8 @@ homepage = "https://fiberseq.github.io/"
 # Python bindings enable so they can parse/emit MM/ML using pysam-supplied data.
 mmml = ["dep:regex", "dep:lazy_static"]
 # Full BAM-record bridge: everything in `mmml` plus reading/writing MM/ML (and
-# MA/AQ/AN) directly off a rust_htslib::bam::Record. `bio` is only needed here,
-# for reverse-strand revcomp when deriving the forward sequence from a record.
-htslib = ["mmml", "dep:rust-htslib", "dep:bio"]
+# MA/AQ/AN) directly off a rust_htslib::bam::Record.
+htslib = ["mmml", "dep:rust-htslib"]
 
 [dependencies]
 rust-htslib = { workspace = true, optional = true }
@@ -24,7 +23,6 @@ rust-htslib = { workspace = true, optional = true }
 log = "0.4"
 regex = { version = "1", optional = true }
 lazy_static = { version = "1", optional = true }
-bio = { version = "2", optional = true }
 smallvec = "1.15.1"
 
 [dev-dependencies]

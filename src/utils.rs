@@ -11,3 +11,4 @@ pub mod panspec;
 pub mod platform;
 // test modules for expressions
 pub mod ftexpression;
+pub mod revcomp;

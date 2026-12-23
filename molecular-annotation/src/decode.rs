@@ -118,7 +118,7 @@ impl MolecularAnnotations {
                 }
             };
             let forward_seq: Vec<u8> = if record.is_reverse() {
-                bio::alphabets::dna::revcomp(record.seq().as_bytes())
+                crate::revcomp(record.seq().as_bytes())
             } else {
                 record.seq().as_bytes()
             };

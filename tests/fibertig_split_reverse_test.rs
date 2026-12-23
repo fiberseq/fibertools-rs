@@ -46,7 +46,7 @@ fn split_records(contig_len: usize, split_size: i64) -> Result<Vec<rust_htslib::
 /// Aux tags (including Ma/An) are kept verbatim, as vg does.
 fn flip_to_reverse(rec: &rust_htslib::bam::Record) -> rust_htslib::bam::Record {
     let mut out = rec.clone();
-    let seq = bio::alphabets::dna::revcomp(rec.seq().as_bytes());
+    let seq = molecular_annotation::revcomp(rec.seq().as_bytes());
     let qual = rec.qual().to_vec();
     let cigar = rec.cigar().take();
     out.set(rec.qname(), Some(&cigar), &seq, &qual);

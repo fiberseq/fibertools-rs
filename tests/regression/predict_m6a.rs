@@ -25,7 +25,7 @@ fn mm_strand_groups() {
             "predict-m6a",
             "-t",
             "1",
-            fixture("revio.bam").to_str().unwrap(),
+            fixture("all.bam").to_str().unwrap(),
             out_bam.path().to_str().unwrap(),
         ])
         .status()

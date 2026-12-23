@@ -124,6 +124,7 @@ mod build;
 mod coords;
 mod decode;
 mod iter;
+mod revcomp;
 mod serialize;
 
 #[cfg(feature = "mmml")]
@@ -132,6 +133,7 @@ mod basemods;
 #[cfg(feature = "htslib")]
 pub use decode::ma_family_tags;
 pub use liftover::{AlignedBlock, AlignedBlocks};
+pub use revcomp::revcomp;
 pub use types::{
     Annotation, AnnotationInfo, AnnotationType, Encoding, LiftedCoords, MaParts, MmGroup,
     MmMlParts, ParseError, ProjectedAnnotation, QualityScaling, QualitySpec, SkipFlag, Strand,
