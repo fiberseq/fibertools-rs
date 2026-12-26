@@ -1,21 +1,23 @@
-/// This module is used to extract the fire calls as well as nucs and msps from a bam file
-/// for every position in the bam file and output the results to a bed file.
-/// all calculations are done in total as well as for haplotype 1 and haplotype 2.
 use crate::cli::PileupOptions;
 use crate::fiber::FiberseqData;
 use crate::utils::bamannotations;
 use crate::utils::bio_io;
 use crate::*;
 use anyhow::{anyhow, Ok};
-use ordered_float::NotNan;
+use rayon::prelude::*;
 use rust_htslib::bam::ext::BamRecordExtensions;
 use rust_htslib::bam::{FetchDefinition, IndexedReader};
 use std::collections::HashMap;
+/// This module is used to extract the fire calls as well as nucs and msps from a bam file
+/// for every position in the bam file and output the results to a bed file.
+/// all calculations are done in total as well as for haplotype 1 and haplotype 2.
+use std::collections::VecDeque;
 use std::io::BufRead;
 
 const MIN_FIRE_COVERAGE: i32 = 4;
 const MIN_FIRE_QUAL: u8 = 229; // floor(255*0.9)
 static WINDOW_SIZE: usize = 1_000_000;
+const ROWS_PER_CHUNK: usize = 10_000;
 
 /// Options for FireTrack that don't require the full PileupOptions
 /// This allows FireTrack to be used independently
@@ -87,24 +89,32 @@ impl PartialEq for FireRow<'_> {
 
 impl std::fmt::Display for FireRow<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let mut rtn = format!(
+        write!(
+            f,
             "\t{}\t{}\t{}",
             self.coverage, self.fire_coverage, self.score
-        );
+        )?;
         if !self.fire_track_opts.no_nuc {
-            rtn += &format!("\t{}", self.nuc_coverage);
+            write!(f, "\t{}", self.nuc_coverage)?;
         }
         if !self.fire_track_opts.no_msp {
-            rtn += &format!("\t{}", self.msp_coverage);
+            write!(f, "\t{}", self.msp_coverage)?;
         }
         if self.fire_track_opts.m6a {
-            rtn += &format!("\t{}", self.m6a_coverage);
+            write!(f, "\t{}", self.m6a_coverage)?;
         }
         if self.fire_track_opts.cpg {
-            rtn += &format!("\t{}", self.cpg_coverage);
+            write!(f, "\t{}", self.cpg_coverage)?;
         }
-        write!(f, "{rtn}")
+        std::fmt::Result::Ok(())
     }
+}
+
+/// The part of start..end that falls inside a track
+fn clip_to_track(start: i64, end: i64, track_len: usize) -> std::ops::Range<usize> {
+    let start = start.clamp(0, track_len as i64);
+    let end = end.clamp(start, track_len as i64);
+    start as usize..end as usize
 }
 
 #[derive(Debug)]
@@ -301,13 +311,10 @@ impl<'a> FireTrack<'a> {
                     let rs = rs as i64;
                     let re = re as i64;
                     let re = if rs == re { re + 1 } else { re };
-                    for i in rs..re {
-                        let pos = i + cur_offset - chrom_start as i64;
-                        // skip if pos is before the start of the track
-                        if pos < 0 || pos >= array.len() as i64 {
-                            continue;
-                        }
-                        array[pos as usize] += 1;
+                    let shift = cur_offset - chrom_start as i64;
+                    let range = clip_to_track(rs + shift, re + shift, array.len());
+                    for count in &mut array[range] {
+                        *count += 1;
                     }
                 }
                 _ => continue,
@@ -387,12 +394,10 @@ impl<'a> FireTrack<'a> {
 
         let (start, end) = self.fiber_start_and_end(fiber);
         // calculate the coverage
-        for i in start..end {
-            let pos = i - self.chrom_start as i64;
-            if pos < 0 || pos >= self.track_len as i64 {
-                continue;
-            }
-            self.coverage[pos as usize] += 1;
+        let shift = self.chrom_start as i64;
+        let range = clip_to_track(start - shift, end - shift, self.track_len);
+        for count in &mut self.coverage[range] {
+            *count += 1;
         }
 
         // calculate the fire coverage and fire score. FIRE is its own
@@ -479,17 +484,27 @@ impl<'a> FireTrack<'a> {
         let mut rolling_max = vec![-1.0; self.track_len];
         let window_size = self.fire_track_opts.rolling_max.unwrap();
         let look_back = window_size / 2;
-        for (i, cur_roll_max) in rolling_max.iter_mut().enumerate().take(self.track_len) {
-            let start = i.saturating_sub(look_back);
-            let mut end = i + look_back;
-            if end > self.track_len {
-                end = self.track_len;
+        // Positions in the window whose score is not beaten by a later one, best first.
+        let mut best: VecDeque<usize> = VecDeque::new();
+        let mut next = 0;
+        for (i, cur_roll_max) in rolling_max.iter_mut().enumerate() {
+            let end = (i + look_back).min(self.track_len);
+            while next < end {
+                while best
+                    .back()
+                    .is_some_and(|&b| self.scores[b] <= self.scores[next])
+                {
+                    best.pop_back();
+                }
+                best.push_back(next);
+                next += 1;
             }
-            let relevant_scores = &self.scores[start..end];
-            *cur_roll_max = *relevant_scores
-                .iter()
-                .max_by_key(|x| NotNan::new(**x).unwrap())
-                .unwrap_or(&-1.0);
+            while best.front().is_some_and(|&b| b + look_back < i) {
+                best.pop_front();
+            }
+            if let Some(&b) = best.front() {
+                *cur_roll_max = self.scores[b];
+            }
         }
         rolling_max
     }
@@ -947,6 +962,52 @@ impl<'a> FiberseqPileup<'a> {
         }
     }
 
+    /// Text for a list of rows, given as (start, end) positions in this window
+    fn rows_to_text(&self, rows: &[(usize, usize)]) -> String {
+        use std::fmt::Write;
+        let data_tracks: Vec<_> = [
+            Some(&self.all_data),
+            self.hap1_data.as_ref(),
+            self.hap2_data.as_ref(),
+            self.shuffled_data.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        let mut text = String::new();
+        for &(start, end) in rows {
+            // don't write empty lines unless keep_zeros is set
+            let mut cov = self.all_data.coverage[start];
+            if let Some(shuffled_data) = &self.shuffled_data {
+                cov += shuffled_data.coverage[start];
+            }
+            if !self.pileup_opts.keep_zeros && cov <= 0 {
+                continue;
+            }
+            write!(
+                text,
+                "{}\t{}\t{}",
+                self.chrom,
+                start + self.chrom_start,
+                end + self.chrom_start
+            )
+            .unwrap();
+            for data in &data_tracks {
+                write!(text, "{}", data.row(start)).unwrap();
+            }
+            if let Some(rolling_max) = &self.rolling_max {
+                write!(text, "\t{}", rolling_max[start]).unwrap();
+            }
+            // Add name column at the end to minimize breaking downstream tools
+            if let Some(name) = &self.region_name {
+                write!(text, "\t{name}").unwrap();
+            }
+            text.push('\n');
+        }
+        text
+    }
+
     pub fn write(&self, out: &mut Box<dyn Write>) -> Result<(), anyhow::Error> {
         if !self.has_data {
             return Ok(());
@@ -954,54 +1015,24 @@ impl<'a> FiberseqPileup<'a> {
         if self.shuffled_data.is_some() {
             self.log_stats();
         }
-        let mut write_start_index = 0;
-        let mut write_end_index = 1;
-        for i in 1..self.track_len {
-            // do we have the same data as the previous row?
-            if self.wait_to_write(i) {
-                write_end_index = i + 1;
-            } else {
-                let mut line = format!(
-                    "{}\t{}\t{}",
-                    self.chrom,
-                    write_start_index + self.chrom_start,
-                    write_end_index + self.chrom_start
-                );
-
-                let mut data_tracks = vec![&self.all_data];
-                if self.pileup_opts.haps {
-                    data_tracks.push(self.hap1_data.as_ref().unwrap());
-                    data_tracks.push(self.hap2_data.as_ref().unwrap());
-                }
-                if let Some(shuffled) = self.shuffled_data.as_ref() {
-                    data_tracks.push(shuffled);
-                }
-
-                for data in data_tracks {
-                    line += data.row(write_start_index).to_string().as_str();
-                }
-                if self.pileup_opts.rolling_max.is_some() {
-                    line += &format!(
-                        "\t{}",
-                        self.rolling_max.as_ref().unwrap()[write_start_index]
-                    );
-                }
-                // Add name column at the end to minimize breaking downstream tools
-                if let Some(name) = &self.region_name {
-                    line += &format!("\t{}", name);
-                }
-                // don't write empty lines unless keep_zeros is set
-                let mut cov = self.all_data.coverage[write_start_index];
-                if let Some(shuffled_data) = &self.shuffled_data {
-                    cov += shuffled_data.coverage[write_start_index];
-                }
-                if self.pileup_opts.keep_zeros || cov > 0 {
-                    line += "\n";
-                    bio_io::write_to_file(&line, out);
-                }
-                // reset the write indexes
-                write_start_index = i;
-                write_end_index = i + 1;
+        let mut start = 0;
+        // go in steps so a whole-chromosome window is not held in memory as text
+        for first in (1..self.track_len).step_by(WINDOW_SIZE) {
+            let last = (first + WINDOW_SIZE).min(self.track_len);
+            let row_ends: Vec<usize> = (first..last)
+                .into_par_iter()
+                .filter(|&i| !self.wait_to_write(i))
+                .collect();
+            let rows: Vec<(usize, usize)> = row_ends
+                .into_iter()
+                .map(|end| (std::mem::replace(&mut start, end), end))
+                .collect();
+            let text: Vec<String> = rows
+                .par_chunks(ROWS_PER_CHUNK)
+                .map(|rows| self.rows_to_text(rows))
+                .collect();
+            for t in text {
+                bio_io::write_to_file(&t, out);
             }
         }
         out.flush()?;
@@ -1065,10 +1096,14 @@ fn run_rgn(
         }
 
         // Fetch fibers from the region using the new iterator-based approach
-        let fiber_iter =
-            pileup_opts
-                .input
-                .fetch_fibers(bam, chrom, Some(chrom_start), Some(chrom_end))?;
+        let mut fiber_iter = pileup_opts
+            .input
+            .fetch_fibers(bam, chrom, Some(chrom_start), Some(chrom_end))?
+            .peekable();
+        // nothing is written for windows without reads
+        if fiber_iter.peek().is_none() {
+            continue;
+        }
 
         // make the pileup
         log::debug!("Initializing pileup for {chrom}:{chrom_start}-{chrom_end}");

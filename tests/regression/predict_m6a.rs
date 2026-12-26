@@ -1,6 +1,6 @@
 use super::common::{fixture, ft};
 use rust_htslib::bam::record::Aux;
-use rust_htslib::bam::{Read, Reader};
+use rust_htslib::bam::{Format, Header, Read, Reader, Writer};
 use std::collections::BTreeSet;
 use std::process::Command;
 use tempfile::NamedTempFile;
@@ -19,13 +19,23 @@ use tempfile::NamedTempFile;
 /// would be flaky; the header set is not.
 #[test]
 fn mm_strand_groups() {
+    // 10 reads are enough to see every group
+    let in_bam = NamedTempFile::new().unwrap();
+    let mut reader = Reader::from_path(fixture("revio.bam")).unwrap();
+    let header = Header::from_template(reader.header());
+    let mut writer = Writer::from_path(in_bam.path(), &header, Format::Bam).unwrap();
+    for rec in reader.records().take(10) {
+        writer.write(&rec.unwrap()).unwrap();
+    }
+    drop(writer);
+
     let out_bam = NamedTempFile::new().unwrap();
     let status = Command::new(ft())
         .args([
             "predict-m6a",
             "-t",
             "1",
-            fixture("revio.bam").to_str().unwrap(),
+            in_bam.path().to_str().unwrap(),
             out_bam.path().to_str().unwrap(),
         ])
         .status()

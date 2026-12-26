@@ -19,7 +19,7 @@ members = ["molecular-annotation"]
 exclude = ["py-ft", "molecular-annotation/python"]
 
 [workspace.dependencies]
-rust-htslib = "0.46"
+rust-htslib = { version = "0.46", features = ["libdeflate"] }
 # hts-sys 2.2.1 regenerated its bindings with bindgen 0.72 over the same
 # htslib 1.19.1: bam1_core_t.isize became isize_ and size_t became usize.
 # rust-htslib 0.46 still uses the old names, so a fresh resolution fails to
@@ -76,7 +76,7 @@ spin = "0.9.8"
 tch = { version = "0.19.0", optional = true }
 tempfile = "3.3.0"
 derive_builder = "0.12.0"
-gzp = "0.11.3"
+gzp = { version = "2.0.4", default-features = false, features = ["deflate_rust", "libdeflate"] }
 niffler = { version = "2.5.0", default-features = false, features = ["gz"] }
 burn = { version = "0.18.0", optional = true, features = [
     "candle",
@@ -91,7 +91,7 @@ molecular-annotation = { workspace = true, features = ["htslib"] }
 burn-import = { version = "0.18.0", default-features = false, features = [
     "onnx",
 ] }
-vergen-git2 = { version = "9.1.0", features = [
+vergen-gitcl = { version = "9.1.0", features = [
     "build",
     "cargo",
     "rustc",
@@ -136,6 +136,28 @@ strip = "none"
 lto = false
 codegen-units = 256
 incremental = true
+
+# not worth optimizing: the tests barely use these
+[profile.test.package.clap_builder]
+opt-level = 0
+
+[profile.test.package.clap_complete]
+opt-level = 0
+
+[profile.test.package.criterion]
+opt-level = 0
+
+[profile.test.package.curl-sys]
+opt-level = 0
+
+[profile.test.package.insta]
+opt-level = 0
+
+[profile.test.package.lzma-sys]
+opt-level = 0
+
+[profile.test.package.serde_yaml]
+opt-level = 0
 
 [profile.release]
 strip = "debuginfo"

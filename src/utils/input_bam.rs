@@ -272,6 +272,8 @@ impl FiberFilters {
 #[derive(Debug, Args)]
 pub struct InputBam<C: CallableArgs = NoCallableArgs> {
     /// Input BAM file. If no path is provided stdin is used. For m6A prediction, this should be a HiFi bam file with kinetics data. For other commands, this should be a bam file with m6A calls.
+    ///
+    /// Aligned reads must be soft-clipped (`-Y` in minimap2 or dorado aligner). Fiber-seq tags on hard-clipped reads are ignored.
     #[clap(default_value = "-", value_hint = ValueHint::AnyPath)]
     pub bam: String,
     #[clap(flatten)]

@@ -51,7 +51,4 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run test
-        run: cargo test -p fibertools-rs
-
-      - name: Run molecular-annotation tests
-        run: cargo test -p molecular-annotation --features htslib
+        run: cargo test -p fibertools-rs -p molecular-annotation --features molecular-annotation/htslib

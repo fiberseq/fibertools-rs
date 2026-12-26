@@ -1,16 +1,16 @@
 use std::error::Error;
-use vergen_git2::*;
+use vergen_gitcl::*;
 
 fn vergen() -> Result<(), Box<dyn Error>> {
     // NOTE: This will output everything, and requires all features enabled.
     // NOTE: See the specific builder documentation for configuration options.
     let build = BuildBuilder::all_build()?;
-    let git2 = Git2Builder::all_git()?;
+    let git = GitclBuilder::all_git()?;
     let cargo = CargoBuilder::all_cargo()?;
 
     let status = Emitter::default()
         .add_instructions(&build)?
-        .add_instructions(&git2)?
+        .add_instructions(&git)?
         .add_instructions(&cargo)?
         .fail_on_error()
         .emit();

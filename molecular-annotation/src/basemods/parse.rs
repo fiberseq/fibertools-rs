@@ -87,24 +87,27 @@ pub(crate) fn parse_mm_ml_into(
             continue;
         }
 
-        // Resolve positions in forward sequence by walking skip_base.
-        let mut positions: Vec<u32> = vec![0; deltas.len()];
-        let mut cur_idx = 0usize;
-        let mut dist = 0i64;
+        // Offsets of every skip_base; written unconditionally because a branch
+        // on each base would be mispredicted about a quarter of the time.
+        let mut base_offsets: Vec<u32> = vec![0; forward_bases.len()];
+        let mut n_bases = 0usize;
         for (i, &b) in forward_bases.iter().enumerate() {
-            if cur_idx >= deltas.len() {
-                break;
-            }
-            let is_match = b == skip_base || skip_base == b'N';
-            if is_match && dist == deltas[cur_idx] {
-                positions[cur_idx] = i as u32;
-                dist = 0;
-                cur_idx += 1;
-            } else if is_match {
-                dist += 1;
-            }
+            base_offsets[n_bases] = i as u32;
+            n_bases += (b == skip_base || skip_base == b'N') as usize;
         }
-        let resolved = cur_idx;
+        base_offsets.truncate(n_bases);
+
+        // Each delta is the number of skip_bases to pass over before the next call.
+        let mut next = 0usize;
+        let positions: Vec<u32> = deltas
+            .iter()
+            .map_while(|&delta| {
+                let idx = next.saturating_add(delta as usize);
+                next = idx.saturating_add(1);
+                base_offsets.get(idx).copied()
+            })
+            .collect();
+        let resolved = positions.len();
         if resolved != deltas.len() {
             log::warn!(
                 "MM/ML parser: MM group ended {} short; truncating",
