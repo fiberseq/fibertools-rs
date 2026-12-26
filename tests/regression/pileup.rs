@@ -197,11 +197,12 @@ fn pileup_pbz_matches_per_base_bed() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("tracks.pbz");
     let bam = fixture("NAPA.bam");
-    let mut args = vec![
+    // Cross a 10,000-row BED formatting boundary at a covered position.
+    let args = [
         "pileup",
         bam.to_str().unwrap(),
         "--rgn",
-        "chr19:47514700-47514900",
+        "chr19:47504700-47514900",
         "--rgn",
         "chr19:47514950-47515000",
         "--haps",
@@ -210,12 +211,10 @@ fn pileup_pbz_matches_per_base_bed() {
         "--no-msp",
         "--rolling-max",
         "10",
-        "--per-base",
-        "--keep-zeros",
     ];
-    let bed = run(&args);
-    args.extend(["-o", path.to_str().unwrap()]);
-    assert!(run(&args).is_empty());
+    let bed = run(&[&args[..], &["--per-base", "--keep-zeros"]].concat());
+    let output = run(&[&args[..], &["-o", path.to_str().unwrap()]].concat());
+    assert!(output.is_empty());
 
     let ds = pbzarr::Dataset::open_read_only(&path).unwrap();
     let report = ds.validate().unwrap();
@@ -224,7 +223,7 @@ fn pileup_pbz_matches_per_base_bed() {
         "{report:?}"
     );
     // Include the gap between queries and one unqueried base at each end.
-    let start = 47_514_699;
+    let start = 47_504_699;
     let end = 47_515_001;
     let region = ds
         .reference()
@@ -245,14 +244,15 @@ fn pileup_pbz_matches_per_base_bed() {
             vec![if score { -1.0 } else { 0.0 }; end - start]
         })
         .collect();
-    for row in rows {
-        let mut fields = row.split('\t');
-        let pos = fields.nth(1).unwrap().parse::<usize>().unwrap();
+    for pos in (47_504_700..47_514_900).chain(47_514_950..47_515_000) {
+        let mut fields = rows.next().unwrap().split('\t');
+        assert_eq!(fields.nth(1).unwrap().parse::<usize>().unwrap(), pos);
         assert_eq!(fields.next().unwrap().parse::<usize>().unwrap(), pos + 1);
         for (track, value) in expected.iter_mut().zip(fields) {
             track[pos - start] = value.parse::<f32>().unwrap();
         }
     }
+    assert!(rows.next().is_none());
     // Pin distinct, nonempty haplotypes independently of the PBZ/BED comparison.
     let at = |name: &str, pos: usize| {
         expected[names.iter().position(|&n| n == name).unwrap()][pos - start]
