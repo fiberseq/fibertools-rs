@@ -2142,6 +2142,27 @@ fn mmml_parse_simple_a_plus_a_no_record() {
 
 #[cfg(feature = "mmml")]
 #[test]
+fn mmml_parse_truncates_calls_past_the_read_end() {
+    // A positions are 0, 2, 4, 5: the second delta runs off the read, so it and
+    // every later call are dropped, and the next group still gets its own ML.
+    for delta in ["3", "9223372036854775807"] {
+        let mut annot = MolecularAnnotations::new(6);
+        let mm = format!("A+a,1,{delta},0;C+m,0;");
+        annot.parse_mm_ml(&mm, &[10, 20, 30, 40], b"ACAGAA");
+        let calls = |name: &str| -> Vec<(u32, u8)> {
+            let t = annot.get_type(name).unwrap();
+            t.annotations
+                .iter()
+                .map(|x| (x.start, x.qualities[0]))
+                .collect()
+        };
+        assert_eq!(calls("a"), vec![(2, 10)]);
+        assert_eq!(calls("m"), vec![(1, 40)]);
+    }
+}
+
+#[cfg(feature = "mmml")]
+#[test]
 fn mmml_parse_reverse_group_no_record() {
     use crate::{MolecularAnnotations, Strand};
 

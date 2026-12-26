@@ -101,3 +101,41 @@ fn extract_reads_ma_spelled_fixture() {
     let out = std::fs::read_to_string(tmp.path()).unwrap();
     insta::assert_snapshot!(select_bed12_cols(&out, BED12_COLS));
 }
+
+// Hard-clipped reads have no nuc, msp or m6a in the output (#136).
+fn assert_supplementaries_untagged(bam: &str, n_primary: usize, n_supp: usize) {
+    let out = run(&["extract", "--all", "-", fixture(bam).to_str().unwrap()]);
+    let mut lines = out.lines();
+    let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    let col = |name: &str| header.iter().position(|h| *h == name).unwrap();
+    let (flag, nuc, msp, m6a) = (
+        col("sam_flag"),
+        col("nuc_starts"),
+        col("msp_starts"),
+        col("m6a"),
+    );
+    let (mut seen_primary, mut seen_supp) = (0, 0);
+    for line in lines {
+        let f: Vec<&str> = line.split('\t').collect();
+        let supplementary = f[flag].parse::<u16>().unwrap() & 2048 != 0;
+        for c in [nuc, msp, m6a] {
+            assert_eq!(f[c] == ".", supplementary, "{bam} {}: {}", header[c], f[c]);
+        }
+        if supplementary {
+            seen_supp += 1;
+        } else {
+            seen_primary += 1;
+        }
+    }
+    assert_eq!((seen_primary, seen_supp), (n_primary, n_supp), "{bam}");
+}
+
+#[test]
+fn extract_drops_legacy_annotations_on_hard_clipped_reads() {
+    assert_supplementaries_untagged("ont_hardclip_supplementary.bam", 2, 2);
+}
+
+#[test]
+fn extract_drops_mm_ml_on_hard_clipped_reads() {
+    assert_supplementaries_untagged("ont_hardclip_mmml.bam", 1, 1);
+}

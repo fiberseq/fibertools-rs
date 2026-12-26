@@ -30,7 +30,8 @@ pub fn add_fire_to_rec(
     // and their paired precisions, keeping only entries with p > 0.
     let (fire_starts, fire_lens, fire_quals): (Vec<u32>, Vec<u32>, Vec<u8>) = {
         let Some(msp) = rec.annotations.get_type(ma_io::MSP_TYPE) else {
-            log::warn!("FIRE: no msp annotations on record; skipping");
+            log::debug!("No MSPs on this read; writing it without FIRE scores");
+            rec.serialize_annotations();
             return;
         };
         if msp.annotations.len() != precisions.len() {

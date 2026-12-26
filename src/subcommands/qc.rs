@@ -118,8 +118,7 @@ pub struct QcStats<'a> {
     // per-read callable states (pre-seeded so all three rows appear
     // even at zero; an empty histogram emits zero bytes)
     fiberseq_callable: HashMap<&'static str, Counts>,
-    // reads whose tag was stale (read_length mismatch); folded into
-    // Untagged, tracked for a distinct warning
+    // untagged reads whose tags did not match their sequence
     stale_tags: i64,
     // phasing information
     phased_reads: HashMap<String, Counts>,
@@ -183,10 +182,7 @@ impl<'a> QcStats<'a> {
         };
         bump(&mut self.fiberseq_callable, state_key, 1, f.inc());
         if state == fiber::CallableState::Untagged
-            && crate::utils::ma_io::read_length_is_stale(
-                fiber.annotations.read_length,
-                fiber.record.seq_len(),
-            )
+            && crate::utils::ma_io::tag_mismatch(&fiber.record).is_some()
         {
             self.stale_tags += 1;
         }
@@ -539,16 +535,14 @@ pub fn run_qc(opts: &mut QcOpts) -> Result<(), anyhow::Error> {
         .unwrap_or(0);
     if untagged > 0 {
         log::warn!(
-            "{untagged} reads have no fiberseq_callable state (no nuc/msp \
-             calls, no SEQ to derive from, or a stale tag). These reads never enter \
-             count_filtered. Run ft add-nucleosomes or ft predict-m6a to \
-             call them."
+            "{untagged} read(s) have no nucleosome or MSP calls and are left out of the \
+             filtered counts. To call them, run ft add-nucleosomes or ft predict-m6a."
         );
     }
     if stats.stale_tags > 0 {
         log::warn!(
-            "{} reads carry a stale fiberseq_callable tag: the recorded read \
-             length does not match the record. These reads count as Untagged.",
+            "{} of them have tags that do not match their sequence, usually due to hard \
+             clipping. To keep their calls, realign with soft clipping (-Y).",
             stats.stale_tags
         );
     }

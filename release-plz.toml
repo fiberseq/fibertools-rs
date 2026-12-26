@@ -6,10 +6,10 @@
 # automatically when molecular-annotation changes.
 
 [workspace]
-# Only open a release PR when there is a feat or fix. By default release-plz
+# Only open a release PR when there is a feat, fix or perf. By default release-plz
 # releases on ANY commit (chore/docs/ci included, as a patch); this restricts it
 # to meaningful changes. Breaking changes use feat!/fix!, which still match.
-release_commits = "^(feat|fix)[(:!]"
+release_commits = "^(feat|fix|perf)[(:!]"
 # The release-plz action installs cargo-semver-checks, so the check runs unless
 # turned off here, and it must be set in this [workspace] table to apply to
 # every package. It builds both the current source and the published baseline
@@ -49,16 +49,31 @@ git_tag_name = "molecular-annotation-v{{ version }}"
 # features_always_increment_minor defaults false -> keeps MA low (feat -> patch).
 
 [changelog]
+# The release-plz defaults plus a section for perf, which otherwise goes under
+# "Other". Sections are printed in alphabetical order.
+commit_parsers = [
+    { message = "^feat", group = "added" },
+    { message = "^changed", group = "changed" },
+    { message = "^deprecated", group = "deprecated" },
+    { message = "^removed", group = "removed" },
+    { message = "^fix", group = "fixed" },
+    { message = "^security", group = "security" },
+    { message = "^perf", group = "improved performance" },
+    { message = "^.*", group = "other" },
+]
 # Link each entry to its pull request, or to its commit when no PR is
 # known. release-plz fills commit.remote from the GitHub API in CI, so
 # rebase-merged commits resolve to their PR too. Same config as rustybam.
+# The blank line at the start of body keeps each new heading on its own line.
+# Squash-merge titles already link their PR, so those get no second link.
 body = """
+
 ## [{{ version | trim_start_matches(pat="v") }}]{%- if release_link %}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
 {% for group, commits in commits | group_by(attribute="group") %}
 ### {{ group | upper_first }}
 {% for commit in commits %}
 - {% if commit.breaking %}[**breaking**] {% endif %}{{ commit.message | split(pat="\n") | first | trim }}\
-{%- if commit.remote.pr_number %} ([#{{ commit.remote.pr_number }}]({{ remote.link }}/pull/{{ commit.remote.pr_number }})){% else %} ([{{ commit.id | truncate(length=7, end="") }}]({{ remote.link }}/commit/{{ commit.id }})){% endif %}
+{%- if commit.message is containing("/pull/") %}{% elif commit.remote.pr_number %} ([#{{ commit.remote.pr_number }}]({{ remote.link }}/pull/{{ commit.remote.pr_number }})){% else %} ([{{ commit.id | truncate(length=7, end="") }}]({{ remote.link }}/commit/{{ commit.id }})){% endif %}
 {%- endfor %}
 {% endfor %}
 """
