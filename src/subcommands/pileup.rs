@@ -1,3 +1,6 @@
+//! Compute per-base pileups once for BED and PBZ output.
+mod pbz;
+
 use crate::cli::PileupOptions;
 use crate::fiber::FiberseqData;
 use crate::utils::bamannotations;
@@ -7,11 +10,7 @@ use anyhow::{anyhow, Ok};
 use rayon::prelude::*;
 use rust_htslib::bam::ext::BamRecordExtensions;
 use rust_htslib::bam::{FetchDefinition, IndexedReader};
-use std::collections::HashMap;
-/// This module is used to extract the fire calls as well as nucs and msps from a bam file
-/// for every position in the bam file and output the results to a bed file.
-/// all calculations are done in total as well as for haplotype 1 and haplotype 2.
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::BufRead;
 
 const MIN_FIRE_COVERAGE: i32 = 4;
@@ -852,35 +851,9 @@ impl<'a> FiberseqPileup<'a> {
     pub fn header(pileup_opts: &PileupOptions, include_name: bool) -> String {
         let mut header = format!("{}\t{}\t{}", "#chrom", "start", "end");
 
-        let mut suffixes = vec![""];
-        if pileup_opts.haps {
-            suffixes.push("_H1");
-            suffixes.push("_H2");
-        }
-        if pileup_opts.shuffle.is_some() {
-            suffixes.push("_shuffled");
-        }
-
-        for suffix in suffixes {
-            header += &format!(
-                "\t{}{suffix}\t{}{suffix}\t{}{suffix}",
-                "coverage", "fire_coverage", "score",
-            );
-            if !pileup_opts.no_nuc {
-                header += &format!("\t{}{suffix}", "nuc_coverage");
-            }
-            if !pileup_opts.no_msp {
-                header += &format!("\t{}{suffix}", "msp_coverage");
-            }
-            if pileup_opts.m6a {
-                header += &format!("\t{}{suffix}", "m6a_coverage");
-            }
-            if pileup_opts.cpg {
-                header += &format!("\t{}{suffix}", "cpg_coverage");
-            }
-        }
-        if pileup_opts.rolling_max.is_some() {
-            header += "\trolling_max";
+        for (name, _) in columns(pileup_opts, None) {
+            header.push('\t');
+            header.push_str(&name);
         }
         // Add name column at the end to minimize breaking downstream tools
         if include_name {
@@ -1040,6 +1013,13 @@ impl<'a> FiberseqPileup<'a> {
     }
 }
 
+fn region_bounds(rgn: &FetchDefinition) -> Option<(i64, i64)> {
+    match rgn {
+        FetchDefinition::RegionString(_, start, end) => Some((*start, *end)),
+        _ => None,
+    }
+}
+
 /// split up a FetchDefinition into multiple regions of a certain size
 /// TODO set up run_rgn to take a list of regions and multithread it
 pub fn split_fetch_definition(
@@ -1047,10 +1027,7 @@ pub fn split_fetch_definition(
     chrom_len: usize,
     window_size: usize,
 ) -> Vec<(i64, i64)> {
-    let (start, end) = match rgn {
-        FetchDefinition::RegionString(_chrom, start, end) => (*start, *end),
-        _ => (0, chrom_len as i64),
-    };
+    let (start, end) = region_bounds(rgn).unwrap_or((0, chrom_len as i64));
     let mut rgns = vec![];
     let mut cur_start = start;
     while cur_start < end {
@@ -1061,11 +1038,84 @@ pub fn split_fetch_definition(
     rgns
 }
 
+enum Values<'a> {
+    Counts(&'a [i32]),
+    Scores(&'a [f32]),
+}
+
+// BED headers and PBZ arrays share the same selection and ordering. Without
+// a window, return empty slices so even empty queries have a complete schema.
+fn columns<'a>(
+    opts: &PileupOptions,
+    window: Option<&'a FiberseqPileup>,
+) -> Vec<(String, Values<'a>)> {
+    let mut columns = Vec::new();
+    let mut group = |suffix: &str, track: Option<&'a FireTrack>| {
+        let counts = |get: fn(&'a FireTrack) -> &'a [i32]| {
+            Values::Counts(track.map(get).unwrap_or_default())
+        };
+        columns.push((format!("coverage{suffix}"), counts(|t| &t.coverage)));
+        columns.push((
+            format!("fire_coverage{suffix}"),
+            counts(|t| &t.fire_coverage),
+        ));
+        columns.push((
+            format!("score{suffix}"),
+            Values::Scores(track.map(|t| t.scores.as_slice()).unwrap_or_default()),
+        ));
+        if !opts.no_nuc {
+            columns.push((format!("nuc_coverage{suffix}"), counts(|t| &t.nuc_coverage)));
+        }
+        if !opts.no_msp {
+            columns.push((format!("msp_coverage{suffix}"), counts(|t| &t.msp_coverage)));
+        }
+        if opts.m6a {
+            columns.push((format!("m6a_coverage{suffix}"), counts(|t| &t.m6a_coverage)));
+        }
+        if opts.cpg {
+            columns.push((format!("cpg_coverage{suffix}"), counts(|t| &t.cpg_coverage)));
+        }
+    };
+    group("", window.map(|p| &p.all_data));
+    if opts.haps {
+        group("_H1", window.and_then(|p| p.hap1_data.as_ref()));
+        group("_H2", window.and_then(|p| p.hap2_data.as_ref()));
+    }
+    if opts.shuffle.is_some() {
+        group("_shuffled", window.and_then(|p| p.shuffled_data.as_ref()));
+    }
+    if opts.rolling_max.is_some() {
+        columns.push((
+            "rolling_max".into(),
+            Values::Scores(
+                window
+                    .and_then(|p| p.rolling_max.as_deref())
+                    .unwrap_or_default(),
+            ),
+        ));
+    }
+    columns
+}
+
+enum PileupOutput {
+    Bed(Box<dyn Write>),
+    Pbz(pbz::PbzWriter),
+}
+
+impl PileupOutput {
+    fn header(&mut self, opts: &PileupOptions, include_name: bool) -> Result<()> {
+        if let Self::Bed(out) = self {
+            out.write_all(FiberseqPileup::header(opts, include_name).as_bytes())?;
+        }
+        Ok(())
+    }
+}
+
 fn run_rgn(
     chrom: &str,
     rgn: FetchDefinition,
     bam: &mut IndexedReader,
-    out: &mut Box<dyn Write>,
+    out: &mut PileupOutput,
     pileup_opts: &PileupOptions,
     shuffled_fibers: &Option<ShuffledFibers>,
     region_name: Option<String>,
@@ -1119,35 +1169,61 @@ fn run_rgn(
 
         // Only write if we have data
         if pileup.has_data() {
-            pileup.write(out)?;
+            match out {
+                PileupOutput::Bed(writer) => pileup.write(writer)?,
+                PileupOutput::Pbz(writer) => {
+                    // A query may use an @SQ alias. PBZ stores canonical BAM names.
+                    let contig = std::str::from_utf8(bam.header().tid2name(tid))?;
+                    writer.write(pileup_opts, &pileup, contig)?;
+                }
+            }
         }
     }
 
     Ok(())
 }
 
-/// extract existing fire calls into a bed9+ like file
+/// Write the requested pileup windows to BED or a per-base PBZ directory.
 pub fn pileup_track(pileup_opts: &mut PileupOptions) -> Result<(), anyhow::Error> {
     // read in the bam from stdin or from a file
     let mut bam = pileup_opts.input.indexed_bam_reader();
     let header = pileup_opts.input.header_view();
 
-    let mut out = bio_io::writer(&pileup_opts.out)?;
+    let bed_records = pileup_opts
+        .bed
+        .as_deref()
+        .map(bio_io::read_bed_regions)
+        .transpose()?;
+    let regions: Vec<_> = pileup_opts.rgn.iter().map(|s| region_parser(s)).collect();
+    let shuffled_fibers = pileup_opts
+        .shuffle
+        .as_deref()
+        .map(ShuffledFibers::new)
+        .transpose()?;
 
-    let shuffled_fibers = match &pileup_opts.shuffle {
-        Some(file_path) => Some(ShuffledFibers::new(file_path)?),
-        None => None,
+    let mut out = if std::path::Path::new(&pileup_opts.out)
+        .extension()
+        .is_some_and(|ext| ext == "pbz")
+    {
+        // Inspect the original query order before creating the store. Whole-genome
+        // traversal already follows BAM header order and has no explicit ranges.
+        let bed = bed_records
+            .iter()
+            .flatten()
+            .map(|r| (r.chrom.as_str(), Some((r.start, r.end))));
+        let args = regions
+            .iter()
+            .map(|(rgn, chrom)| (chrom.as_str(), region_bounds(rgn)));
+        PileupOutput::Pbz(pbz::PbzWriter::new(pileup_opts, &header, bed.chain(args))?)
+    } else {
+        PileupOutput::Bed(bio_io::writer(&pileup_opts.out)?)
     };
 
-    // Handle regions based on source (BED file, command-line args, or all chromosomes)
-    // We process regions immediately rather than collecting them because FetchDefinition has lifetime constraints
-    if let Some(bed_path) = &pileup_opts.bed {
-        // Parse BED file
-        let bed_records = bio_io::read_bed_regions(bed_path)?;
+    if let Some(bed_records) = bed_records {
         let include_name = bed_records.iter().any(|r| r.name.is_some());
 
         // add the header
-        out.write_all(FiberseqPileup::header(pileup_opts, include_name).as_bytes())?;
+        out.header(pileup_opts, include_name)?;
 
         // Process each BED record immediately
         for rec in bed_records {
@@ -1168,12 +1244,11 @@ pub fn pileup_track(pileup_opts: &mut PileupOptions) -> Result<(), anyhow::Error
                 region_name,
             )?;
         }
-    } else if !pileup_opts.rgn.is_empty() {
+    } else if !regions.is_empty() {
         // Use command-line regions
-        out.write_all(FiberseqPileup::header(pileup_opts, false).as_bytes())?;
+        out.header(pileup_opts, false)?;
 
-        for rgn_str in &pileup_opts.rgn {
-            let (rgn, chrom) = region_parser(rgn_str);
+        for (rgn, chrom) in regions {
             run_rgn(
                 &chrom,
                 rgn,
@@ -1186,7 +1261,7 @@ pub fn pileup_track(pileup_opts: &mut PileupOptions) -> Result<(), anyhow::Error
         }
     } else {
         // Process all chromosomes
-        out.write_all(FiberseqPileup::header(pileup_opts, false).as_bytes())?;
+        out.header(pileup_opts, false)?;
 
         for chrom in header.target_names() {
             let chrom_str = String::from_utf8_lossy(chrom).to_string();
@@ -1203,5 +1278,8 @@ pub fn pileup_track(pileup_opts: &mut PileupOptions) -> Result<(), anyhow::Error
         }
     }
 
+    if let PileupOutput::Pbz(writer) = out {
+        writer.finish(&pileup_opts.out)?;
+    }
     Ok(())
 }
