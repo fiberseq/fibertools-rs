@@ -10,7 +10,7 @@ pub use peaks::{
 };
 
 use crate::cli::CallPeaksOptions;
-use crate::subcommands::pileup::{FireTrack, FireTrackOptions};
+use crate::subcommands::pileup::{FireTrack, FireTrackOptions, ShuffledFibers};
 use anyhow::{Context, Result};
 
 pub fn run_call_peaks(opts: &mut CallPeaksOptions) -> Result<()> {
@@ -124,6 +124,7 @@ fn process_chromosome_pileup_both(
     chrom_len: i64,
     bam: &mut rust_htslib::bam::IndexedReader,
     opts: &CallPeaksOptions,
+    shuffled: &Option<ShuffledFibers>,
 ) -> Result<(Vec<PileupRecord>, Vec<PileupRecord>)> {
     log::debug!("Processing chromosome {} (length: {})", chrom, chrom_len);
 
@@ -148,6 +149,10 @@ fn process_chromosome_pileup_both(
     // Note: FireTrack will automatically store fiber info in fibers_seen
     log::debug!("  First pass: building real track and collecting fiber positions");
     for fiber in opts.input.fetch_fibers(bam, chrom, None, None)? {
+        // Match ft pileup --shuffle: compare the same fibers in both tracks.
+        if shuffled.as_ref().is_some_and(|s| !s.has_fiber(&fiber)) {
+            continue;
+        }
         real_track.update_with_fiber(&fiber);
     }
 
@@ -178,13 +183,17 @@ fn process_chromosome_pileup_both(
     );
     log::debug!("  Real: pos_with_cov={}", pos_cov);
 
-    // Generate shuffled positions if not using a file-based shuffle
-    // Pass coverage thresholds to avoid placing shuffled fibers in extreme coverage regions
-    let generated_shuffle = Some(real_track.generate_shuffled_positions(
-        Some(42),
-        Some(min_cov_threshold),
-        Some(max_cov_threshold),
-    ));
+    let generated_shuffle;
+    let positions = if shuffled.is_some() {
+        shuffled
+    } else {
+        generated_shuffle = Some(real_track.generate_shuffled_positions(
+            Some(42),
+            Some(min_cov_threshold),
+            Some(max_cov_threshold),
+        ));
+        &generated_shuffle
+    };
 
     // Create shuffled track with shuffle enabled
     // Note: Must match real_opts to ensure consistent score calculation
@@ -205,7 +214,7 @@ fn process_chromosome_pileup_both(
         0,
         chrom_len as usize,
         shuffled_opts,
-        &generated_shuffle,
+        positions,
     );
 
     // Process the same fibers for shuffled track (second pass - streaming)
@@ -225,8 +234,6 @@ fn process_chromosome_pileup_both(
         shuffled_pos_cov
     );
 
-    // Extract pileup records at positions where EITHER real or shuffled has coverage
-    // This ensures both tracks use the same position set
     let mut real_records = Vec::new();
     let mut shuffled_records = Vec::new();
 
@@ -236,18 +243,11 @@ fn process_chromosome_pileup_both(
         let real_score = real_track.scores[i];
         let shuffled_score = shuffled_track.scores[i];
 
-        // Skip positions with:
-        // - No coverage (cov <= 0)
-        // - Invalid scores (score < 0), which indicates low FIRE coverage
-        // - Coverage outside min/max thresholds (matching Python filtering)
-        let skip_real = real_cov <= 0
-            || real_score < 0.0
-            || real_cov < min_cov_threshold
-            || real_cov > max_cov_threshold;
-        let skip_shuffled = shuffled_cov <= 0
-            || shuffled_score < 0.0
-            || shuffled_cov < min_cov_threshold
-            || shuffled_cov > max_cov_threshold;
+        // Like FIRE's fdr-table.py: keep a position only if BOTH tracks are in the coverage range.
+        let out_of_range = real_cov.min(shuffled_cov) < min_cov_threshold
+            || real_cov.max(shuffled_cov) > max_cov_threshold;
+        let skip_real = out_of_range || real_cov <= 0 || real_score < 0.0;
+        let skip_shuffled = out_of_range || shuffled_cov <= 0 || shuffled_score < 0.0;
 
         // Add real record at positions with valid coverage and score
         if !skip_real {
